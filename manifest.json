@@ -1,0 +1,17 @@
+{
+  "name": "短剧纯前端审片工作台",
+  "short_name": "短剧审片台",
+  "description": "零安装、纯浏览器运行的短剧审片工具：本地 AI 语音识别 + 多源实时翻译 + 分集拖拽连播 + 整集 SRT 导出。",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#ebf2e7",
+  "theme_color": "#ebf2e7",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

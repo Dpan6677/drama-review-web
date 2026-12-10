@@ -1,0 +1,2300 @@
+import { extractAudio16kMono } from "./audio-extractor.js";
+import { translateLines, getLastTranslateStats, resetChannelHealth } from "./translator.js";
+import {
+  parseDroppedItems,
+  parseDirectoryHandle,
+  parseFileList,
+  parseSrtOrVtt,
+  buildClipsFromFiles
+} from "./folder-parser.js";
+
+const PREFS_KEY = "drama_cloud_prefs_v1";
+const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
+const THEMES = ["ocean", "matcha", "peach", "cocoa"];
+
+const ISSUE_TAGS = [
+  "翻译有误",
+  "时间轴偏",
+  "画面崩坏",
+  "口型不对",
+  "字幕遮挡",
+  "节奏拖沓",
+  "音效问题"
+];
+
+const REDO_TAGS = [
+  "脸部崩坏",
+  "手部/肢体畸形",
+  "穿帮/道具错乱",
+  "动作不连贯",
+  "口型对不上",
+  "构图/景别重拍",
+  "台词/配音重录",
+  "整体重跑"
+];
+
+const $ = (id) => document.getElementById(id);
+
+const el = {
+  inputRootFolder: $("inputRootFolder"),
+  inputFiles: $("inputFiles"),
+  inputAppendClips: $("inputAppendClips"),
+  dropOverlay: $("dropOverlay"),
+  dropOverlayTitle: $("dropOverlayTitle"),
+
+  btnPickFolder: $("btnPickFolder"),
+  btnPickFile: $("btnPickFile"),
+  btnEmptyFolder: $("btnEmptyFolder"),
+  btnEmptyFile: $("btnEmptyFile"),
+  folderPill: $("folderPill"),
+
+  selLang: $("selLang"),
+  selTargetLang: $("selTargetLang"),
+  selModel: $("selModel"),
+  selSubMode: $("selSubMode"),
+  chkMirror: $("chkMirror"),
+  btnPreloadModel: $("btnPreloadModel"),
+  aiStatusPill: $("aiStatusPill"),
+  aiProgressBar: $("aiProgressBar"),
+  aiProgressFill: $("aiProgressFill"),
+
+  selTheme: $("selTheme"),
+  btnToggleSubRail: $("btnToggleSubRail"),
+  btnRetranslate: $("btnRetranslate"),
+  btnToggleSidebar: $("btnToggleSidebar"),
+
+  subRail: $("subRail"),
+  subRailTitle: $("subRailTitle"),
+  chkSubAutoScroll: $("chkSubAutoScroll"),
+  btnSubRailScope: $("btnSubRailScope"),
+  subRailList: $("subRailList"),
+
+  videoWrap: $("videoWrap"),
+  player: $("player"),
+  playerDropHintText: $("playerDropHintText"),
+  emptyStage: $("emptyStage"),
+  subPendingBadge: $("subPendingBadge"),
+  subOverlay: $("subOverlay"),
+  subBox: $("subBox"),
+  subZh: $("subZh"),
+  subOrig: $("subOrig"),
+
+  clipStrip: $("clipStrip"),
+  epTimelineInfo: $("epTimelineInfo"),
+  transProgress: $("transProgress"),
+  rngFontSize: $("rngFontSize"),
+  rngBottom: $("rngBottom"),
+  btnSolidMask: $("btnSolidMask"),
+  chkAutoChain: $("chkAutoChain"),
+  chkJianying: $("chkJianying"),
+  btnExportEpisodeSrt: $("btnExportEpisodeSrt"),
+  btnQuickMark: $("btnQuickMark"),
+  btnQuickRedo: $("btnQuickRedo"),
+
+  sidebar: $("sidebar"),
+  epTitle: $("epTitle"),
+  epStats: $("epStats"),
+  epFilterRow: $("epFilterRow"),
+  epList: $("epList"),
+  btnApproveEp: $("btnApproveEp"),
+  btnNeedsFixEp: $("btnNeedsFixEp"),
+  btnResetEp: $("btnResetEp"),
+
+  tabModeNote: $("tabModeNote"),
+  tabModeRedo: $("tabModeRedo"),
+  badgeNoteCount: $("badgeNoteCount"),
+  badgeRedoCount: $("badgeRedoCount"),
+  panelNoteMode: $("panelNoteMode"),
+  panelRedoMode: $("panelRedoMode"),
+
+  notesTitle: $("notesTitle"),
+  btnNotesScope: $("btnNotesScope"),
+  composerTime: $("composerTime"),
+  btnMinus1s: $("btnMinus1s"),
+  btnPlus1s: $("btnPlus1s"),
+  btnQuoteSub: $("btnQuoteSub"),
+  tagChips: $("tagChips"),
+  noteInput: $("noteInput"),
+  btnSaveNote: $("btnSaveNote"),
+  notesList: $("notesList"),
+  btnCopyReview: $("btnCopyReview"),
+
+  redosTitle: $("redosTitle"),
+  btnRedoScope: $("btnRedoScope"),
+  redoTargetHint: $("redoTargetHint"),
+  chkRedoFullClip: $("chkRedoFullClip"),
+  redoRangeRow: $("redoRangeRow"),
+  redoStartPill: $("redoStartPill"),
+  btnSetRedoStart: $("btnSetRedoStart"),
+  redoEndPill: $("redoEndPill"),
+  btnSetRedoEnd: $("btnSetRedoEnd"),
+  redoTagChips: $("redoTagChips"),
+  redoInput: $("redoInput"),
+  btnSaveRedo: $("btnSaveRedo"),
+  redoList: $("redoList"),
+  btnCopyRedos: $("btnCopyRedos"),
+
+  toast: $("toast")
+};
+
+const state = {
+  rootName: "",
+  episodeFolders: [], // { id, name, status, clips: [...], removedClips: [] }
+  activeEpisodeId: "",
+  activeClipIndex: -1,
+  epFilter: "all",
+
+  theme: "ocean",
+  reviewMode: "note", // "note" | "redo"
+  notes: [],
+  redos: [],
+  notesOnlyCurrent: false,
+  redosOnlyCurrent: false,
+
+  selectedTags: new Set(),
+  selectedRedoTags: new Set(),
+  capturedMs: 0,
+  wasPlayingBeforeMark: false,
+  redoStartMs: 0,
+  redoEndMs: 5000,
+  wasPlayingBeforeRedo: false,
+
+  solidMask: false,
+  subRailScope: "episode", // "episode" | "clip"
+  lastActiveRailKey: "",
+  lastSubKey: "",
+
+  blobUrls: new Map(),
+  draggingEpisodeId: "",
+  draggingClipIndex: -1,
+  dragCounter: 0,
+
+  pipelineEpoch: 0,
+  pipelineRunning: false,
+  worker: null,
+  workerSeq: 0,
+  workerPending: new Map(),
+  workerReady: false,
+  workerDownloadHint: ""
+};
+
+/* ---------------- Helpers ---------------- */
+function showToast(msg, ms = 2600) {
+  el.toast.textContent = msg;
+  el.toast.style.display = "block";
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => {
+    el.toast.style.display = "none";
+  }, ms);
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function formatMs(ms) {
+  const s = Math.max(0, Math.floor((ms || 0) / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) {
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  }
+  return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
+function formatSrtTime(ms) {
+  const totalMs = Math.max(0, Math.round(ms || 0));
+  const mSec = totalMs % 1000;
+  const totalSec = Math.floor(totalMs / 1000);
+  const sec = totalSec % 60;
+  const totalMin = Math.floor(totalSec / 60);
+  const min = totalMin % 60;
+  const hr = Math.floor(totalMin / 60);
+  return `${String(hr).padStart(2, "0")}:${String(min).padStart(2, "0")}:${String(sec).padStart(
+    2,
+    "0"
+  )},${String(mSec).padStart(3, "0")}`;
+}
+
+function getActiveEpisode() {
+  return state.episodeFolders.find((e) => e.id === state.activeEpisodeId) || null;
+}
+
+function getActiveClip() {
+  const ep = getActiveEpisode();
+  if (!ep || state.activeClipIndex < 0 || state.activeClipIndex >= ep.clips.length) return null;
+  return ep.clips[state.activeClipIndex];
+}
+
+function getClipOffsetMs(ep, clipIdx) {
+  if (!ep) return 0;
+  let sum = 0;
+  for (let i = 0; i < clipIdx && i < ep.clips.length; i++) {
+    sum += Math.round((ep.clips[i].duration || 0) * 1000);
+  }
+  return sum;
+}
+
+function getEpisodeTotalMs(ep) {
+  if (!ep) return 0;
+  return ep.clips.reduce((acc, c) => acc + Math.round((c.duration || 0) * 1000), 0);
+}
+
+/* ---------------- Persistence ---------------- */
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return;
+    const p = JSON.parse(raw);
+    if (THEMES.includes(p.theme)) state.theme = p.theme;
+    if (p.reviewMode === "redo" || p.reviewMode === "note") state.reviewMode = p.reviewMode;
+    if (p.lang && el.selLang.querySelector(`option[value="${p.lang}"]`)) el.selLang.value = p.lang;
+    if (p.targetLang && el.selTargetLang.querySelector(`option[value="${p.targetLang}"]`)) {
+      el.selTargetLang.value = p.targetLang;
+    }
+    if (p.model && el.selModel.querySelector(`option[value="${p.model}"]`)) el.selModel.value = p.model;
+    if (p.subMode && el.selSubMode.querySelector(`option[value="${p.subMode}"]`)) {
+      el.selSubMode.value = p.subMode;
+    }
+    if (typeof p.mirror === "boolean") el.chkMirror.checked = p.mirror;
+    if (typeof p.autoChain === "boolean") el.chkAutoChain.checked = p.autoChain;
+    if (typeof p.jianying === "boolean") el.chkJianying.checked = p.jianying;
+    if (typeof p.subAutoScroll === "boolean") el.chkSubAutoScroll.checked = p.subAutoScroll;
+    if (p.subRailScope === "clip" || p.subRailScope === "episode") state.subRailScope = p.subRailScope;
+    if (p.fontSize) el.rngFontSize.value = String(p.fontSize);
+    if (p.bottomPct) el.rngBottom.value = String(p.bottomPct);
+    if (typeof p.solidMask === "boolean") state.solidMask = p.solidMask;
+  } catch {
+    // Ignore parse error
+  }
+}
+
+function savePrefs() {
+  try {
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({
+        theme: state.theme,
+        reviewMode: state.reviewMode,
+        lang: el.selLang.value,
+        targetLang: el.selTargetLang.value,
+        model: el.selModel.value,
+        subMode: el.selSubMode.value,
+        mirror: el.chkMirror.checked,
+        autoChain: el.chkAutoChain.checked,
+        jianying: el.chkJianying.checked,
+        subAutoScroll: el.chkSubAutoScroll.checked,
+        subRailScope: state.subRailScope,
+        fontSize: Number(el.rngFontSize.value),
+        bottomPct: Number(el.rngBottom.value),
+        solidMask: state.solidMask
+      })
+    );
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function persistReview() {
+  const key = REVIEW_KEY_PREFIX + (state.rootName || "default_project");
+  const statuses = {};
+  for (const ep of state.episodeFolders) {
+    statuses[ep.name] = ep.status;
+  }
+  try {
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        statuses,
+        notes: state.notes,
+        redos: state.redos
+      })
+    );
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function applyTheme(themeName, persist = true) {
+  const t = THEMES.includes(themeName) ? themeName : "ocean";
+  state.theme = t;
+  document.documentElement.setAttribute("data-theme", t);
+  if (el.selTheme) el.selTheme.value = t;
+  if (persist) savePrefs();
+}
+
+function setReviewMode(mode, persist = true) {
+  state.reviewMode = mode === "redo" ? "redo" : "note";
+  const isNote = state.reviewMode === "note";
+  el.tabModeNote.classList.toggle("active", isNote);
+  el.tabModeRedo.classList.toggle("active", !isNote);
+  el.panelNoteMode.classList.toggle("hidden", !isNote);
+  el.panelRedoMode.classList.toggle("hidden", isNote);
+  if (persist) savePrefs();
+}
+
+function updateExportButtonLabel() {
+  const tl = el.selTargetLang.value || "zh-CN";
+  if (tl === "zh-CN") {
+    el.btnExportEpisodeSrt.textContent = "导出本集中文字幕 (.srt)";
+  } else if (tl === "zh-TW") {
+    el.btnExportEpisodeSrt.textContent = "导出本集繁體字幕 (.srt)";
+  } else {
+    el.btnExportEpisodeSrt.textContent = `导出本集 ${tl} 字幕 (.srt)`;
+  }
+}
+
+function applySubtitleVisualPrefs() {
+  el.subBox.style.fontSize = `${el.rngFontSize.value}px`;
+  el.subOverlay.style.bottom = `${el.rngBottom.value}%`;
+  el.subBox.classList.toggle("solid-mask", state.solidMask);
+  el.btnSolidMask.classList.toggle("btn-active", state.solidMask);
+}
+
+/* ---------------- Whisper Web Worker ---------------- */
+function setAiStatus(text, pct = null) {
+  el.aiStatusPill.textContent = text;
+  if (typeof pct === "number" && Number.isFinite(pct) && pct >= 0 && pct < 100) {
+    el.aiProgressBar.classList.add("show");
+    el.aiProgressFill.style.width = `${Math.round(pct)}%`;
+  } else {
+    el.aiProgressBar.classList.remove("show");
+    el.aiProgressFill.style.width = "0%";
+  }
+}
+
+function rejectAllWorkerPending(errMsg) {
+  for (const [, pending] of state.workerPending.entries()) {
+    pending.reject(new Error(errMsg));
+  }
+  state.workerPending.clear();
+  state.worker = null;
+  state.workerReady = false;
+}
+
+function ensureWorker() {
+  if (state.worker) return state.worker;
+
+  const worker = new Worker(new URL("./whisper-worker.js", import.meta.url), { type: "module" });
+
+  worker.addEventListener("message", (event) => {
+    const msg = event.data;
+    if (!msg) return;
+
+    if (msg.type === "progress") {
+      const hasPct = typeof msg.progress === "number" && Number.isFinite(msg.progress);
+      const pct = hasPct ? Math.min(100, Math.max(0, Math.round(msg.progress))) : 0;
+      const shortFile = (msg.file || "").split("/").pop();
+      const loadedMb = msg.loaded ? (msg.loaded / 1048576).toFixed(1) : "";
+      const totalMb = msg.total ? (msg.total / 1048576).toFixed(1) : "";
+      const sizeStr = loadedMb && totalMb ? ` (${loadedMb}/${totalMb} MB)` : "";
+
+      if (msg.status === "progress" && shortFile) {
+        const hint = `下载 ${shortFile}${sizeStr} ${pct}%`;
+        state.workerDownloadHint = hint;
+        setAiStatus(hint, pct);
+        el.transProgress.textContent = `首次加载本地 AI 模型：${hint}`;
+        const activeClip = getActiveClip();
+        if (activeClip && activeClip.status === "working" && activeClip.cues.length === 0) {
+          renderSubRail();
+        }
+      }
+      return;
+    }
+
+    if (msg.type === "status") {
+      state.workerDownloadHint = msg.message || "";
+      setAiStatus(msg.message || "AI 处理中");
+      if (msg.state === "ready") {
+        state.workerReady = true;
+        state.workerDownloadHint = "";
+      } else if (msg.state === "error") {
+        state.workerDownloadHint = msg.message || "模型加载失败";
+      }
+      return;
+    }
+
+    if (msg.type === "result" && msg.id != null) {
+      const pending = state.workerPending.get(msg.id);
+      if (pending) {
+        state.workerPending.delete(msg.id);
+        if (msg.ok) pending.resolve(msg);
+        else pending.reject(new Error(msg.error || "语音识别失败"));
+      }
+    }
+  });
+
+  worker.addEventListener("error", (err) => {
+    const reason = err?.message || "Web Worker 加载失败";
+    setAiStatus("AI Worker 异常");
+    rejectAllWorkerPending(reason);
+  });
+
+  worker.addEventListener("messageerror", () => {
+    setAiStatus("Worker 通信异常");
+    rejectAllWorkerPending("Web Worker 消息序列化失败");
+  });
+
+  state.worker = worker;
+  return worker;
+}
+
+function callWorker(payload, transfer = []) {
+  const worker = ensureWorker();
+  const id = ++state.workerSeq;
+  return new Promise((resolve, reject) => {
+    state.workerPending.set(id, { resolve, reject });
+    try {
+      worker.postMessage({ ...payload, id }, transfer);
+    } catch (err) {
+      state.workerPending.delete(id);
+      reject(err);
+    }
+  });
+}
+
+async function preloadModel() {
+  el.btnPreloadModel.disabled = true;
+  el.btnPreloadModel.textContent = "加载中...";
+  setAiStatus("正在准备本地 AI 模型...", 5);
+  try {
+    const info = await callWorker({
+      type: "init",
+      model: el.selModel.value,
+      mirror: el.chkMirror.checked
+    });
+    const devLabel = info?.info?.device ? info.info.device.toUpperCase() : "READY";
+    setAiStatus(`AI 就绪 (${devLabel})`);
+    showToast("本地 Whisper AI 模型已缓存并就绪，离线也能秒开！", 3500);
+  } catch (err) {
+    setAiStatus("模型加载失败");
+    showToast(`模型加载失败：${err?.message || err}`, 4000);
+  } finally {
+    el.btnPreloadModel.disabled = false;
+    el.btnPreloadModel.textContent = "预加载 AI";
+  }
+}
+
+/* ---------------- Duration Probing ---------------- */
+function probeVideoDuration(file) {
+  return new Promise((resolve) => {
+    if (!file) {
+      resolve(0);
+      return;
+    }
+    const v = document.createElement("video");
+    v.preload = "metadata";
+    const url = URL.createObjectURL(file);
+    const cleanup = (dur) => {
+      v.removeAttribute("src");
+      try {
+        v.load();
+      } catch {
+        // Ignore
+      }
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(dur) && dur > 0 ? dur : 0);
+    };
+    v.onloadedmetadata = () => cleanup(v.duration);
+    v.onerror = () => cleanup(0);
+    v.src = url;
+  });
+}
+
+async function hydrateEpisodeDurations(ep) {
+  if (!ep) return;
+  let changed = false;
+  for (const clip of ep.clips) {
+    if (!clip.duration && clip.file) {
+      const dur = await probeVideoDuration(clip.file);
+      if (dur > 0) {
+        clip.duration = dur;
+        changed = true;
+      }
+    }
+  }
+  if (changed && state.activeEpisodeId === ep.id) {
+    renderClipStrip();
+    updateTimelineStrip();
+  }
+}
+
+/* ---------------- Clip Processing (Whisper / Sidecar SRT + Translation) ---------------- */
+function isCjkText(text) {
+  return /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(String(text || ""));
+}
+
+function hasReadableTargetText(tr, orig, targetLang) {
+  const t = String(tr || "").trim();
+  if (!t) return false;
+  if (targetLang.startsWith("zh") && !/[\u4e00-\u9fff]/.test(t)) {
+    // If original had many Latin words and translation produced no Hanzi, treat as failed
+    if (/[A-Za-zÀ-ÖØ-öø-ÿ]{3,}/.test(orig || "")) return false;
+  }
+  return true;
+}
+
+async function processClip(ep, clip, { retranslateOnly = false } = {}) {
+  if (!clip) return;
+  if (clip.promise) return clip.promise;
+
+  clip.status = "working";
+  clip.error = "";
+  renderClipStrip();
+  if (getActiveClip() === clip) {
+    el.subPendingBadge.style.display = "flex";
+    renderSubRail();
+  }
+
+  const run = async () => {
+    const sourceLang = el.selLang.value || "auto";
+    const targetLang = el.selTargetLang.value || "zh-CN";
+    const model = el.selModel.value;
+    const mirror = el.chkMirror.checked;
+
+    let rawCues = [];
+
+    if (retranslateOnly && Array.isArray(clip.cues) && clip.cues.length > 0) {
+      rawCues = clip.cues.map((c) => ({ start: c.start, end: c.end, text: c.orig }));
+    } else if (clip.subFile) {
+      if (getActiveClip() === clip) {
+        el.transProgress.textContent = `读取外挂字幕：${clip.name}...`;
+      }
+      const rawText = await clip.subFile.text();
+      rawCues = parseSrtOrVtt(rawText);
+    } else {
+      if (getActiveClip() === clip) {
+        el.transProgress.textContent = `提取音轨：${clip.name}...`;
+      }
+      const { samples, durationSec } = await extractAudio16kMono(clip.file);
+      if (durationSec > 0 && !clip.duration) clip.duration = durationSec;
+
+      if (!samples) {
+        clip.cues = [];
+        clip.status = "done";
+        return;
+      }
+
+      if (getActiveClip() === clip) {
+        el.transProgress.textContent = state.workerDownloadHint
+          ? `下载模型中：${state.workerDownloadHint}`
+          : `浏览器 AI 识别中：${clip.name}...`;
+      }
+
+      const res = await callWorker(
+        {
+          type: "transcribe",
+          model,
+          mirror,
+          audio: samples,
+          language: sourceLang,
+          durationSec
+        },
+        [samples.buffer]
+      );
+      rawCues = Array.isArray(res?.cues) ? res.cues : [];
+    }
+
+    if (rawCues.length === 0) {
+      clip.cues = [];
+      clip.status = "done";
+      return;
+    }
+
+    const origLines = rawCues.map((c) => c.text);
+    const translated = await translateLines(
+      origLines,
+      targetLang,
+      (done, total) => {
+        if (getActiveClip() === clip) {
+          el.transProgress.textContent = `翻译中 (${done}/${total}) · ${clip.name}`;
+        }
+      },
+      sourceLang
+    );
+
+    const stats = getLastTranslateStats();
+    clip.cues = rawCues.map((c, idx) => {
+      const tr = translated[idx] || "";
+      const trOk = hasReadableTargetText(tr, c.text, targetLang);
+      return {
+        start: c.start,
+        end: c.end,
+        startMs: Math.round(c.start * 1000),
+        endMs: Math.round(c.end * 1000),
+        orig: c.text,
+        tr: trOk ? tr : "",
+        trFailed: !trOk
+      };
+    });
+    clip.status = "done";
+    clip.lastChannel = stats.activeChannel || "";
+  };
+
+  clip.promise = run()
+    .catch((err) => {
+      clip.status = "error";
+      clip.error = err?.message || String(err);
+      if (getActiveClip() === clip) {
+        el.transProgress.textContent = `处理异常：${clip.error}`;
+      }
+    })
+    .finally(() => {
+      clip.promise = null;
+      if (state.activeEpisodeId === ep.id) {
+        if (getActiveClip() === clip) {
+          el.subPendingBadge.style.display = "none";
+          updateEpisodeProgressLabel(ep);
+          updateSubtitleOverlay();
+        }
+        renderClipStrip();
+        renderEpisodeFolders();
+        renderSubRail();
+        updateTimelineStrip();
+      }
+    });
+
+  return clip.promise;
+}
+
+async function startEpisodePipeline(ep, { retranslateOnly = false, forceReset = false } = {}) {
+  if (!ep || ep.clips.length === 0) return;
+  const epoch = ++state.pipelineEpoch;
+  state.pipelineRunning = true;
+
+  if (forceReset) {
+    resetChannelHealth();
+    for (const c of ep.clips) {
+      if (!retranslateOnly) c.cues = [];
+      c.status = "idle";
+      c.error = "";
+    }
+    renderClipStrip();
+    renderSubRail();
+  }
+
+  updateEpisodeProgressLabel(ep);
+
+  try {
+    while (state.pipelineEpoch === epoch && state.activeEpisodeId === ep.id) {
+      // Prioritize whichever clip the user is currently playing
+      let nextClip = null;
+      if (
+        state.activeClipIndex >= 0 &&
+        state.activeClipIndex < ep.clips.length &&
+        ep.clips[state.activeClipIndex].status === "idle"
+      ) {
+        nextClip = ep.clips[state.activeClipIndex];
+      } else {
+        nextClip = ep.clips.find((c) => c.status === "idle") || null;
+      }
+
+      if (!nextClip) break;
+      await processClip(ep, nextClip, { retranslateOnly });
+    }
+  } finally {
+    if (state.pipelineEpoch === epoch) {
+      state.pipelineRunning = false;
+      updateEpisodeProgressLabel(ep);
+    }
+  }
+}
+
+function updateEpisodeProgressLabel(ep) {
+  if (!ep || state.activeEpisodeId !== ep.id) return;
+  const doneCnt = ep.clips.filter((c) => c.status === "done").length;
+  const errCnt = ep.clips.filter((c) => c.status === "error").length;
+  const totalCues = ep.clips.reduce((acc, c) => acc + (c.cues ? c.cues.length : 0), 0);
+
+  if (doneCnt + errCnt >= ep.clips.length && ep.clips.length > 0) {
+    const activeCh = ep.clips.find((c) => c.lastChannel)?.lastChannel;
+    const chTxt = activeCh ? ` · ${activeCh}` : "";
+    el.transProgress.textContent = errCnt
+      ? `本集处理完成（${doneCnt}/${ep.clips.length} 成功，${errCnt} 异常）`
+      : `本集已译完 (${totalCues} 句${chTxt})`;
+    el.subPendingBadge.style.display = "none";
+  } else {
+    el.transProgress.textContent = `按顺序识别翻译中：已完成 ${doneCnt}/${ep.clips.length} 段`;
+  }
+}
+
+/* ---------------- Loading Folders / Files ---------------- */
+function applyLoadedEpisodes(episodes, rootNameHint, autoPlayFirst) {
+  if (!episodes || episodes.length === 0) {
+    showToast("未检测到支持的视频文件（支持 mp4 / mov / mkv / webm / m4v）");
+    return;
+  }
+
+  state.pipelineEpoch++;
+  state.blobUrls.forEach((u) => URL.revokeObjectURL(u));
+  state.blobUrls.clear();
+
+  const rootName = rootNameHint || (episodes.length === 1 ? episodes[0].name : "云端审片项目");
+  state.rootName = rootName;
+
+  let saved = { statuses: {}, notes: [], redos: [] };
+  try {
+    const raw = localStorage.getItem(REVIEW_KEY_PREFIX + rootName);
+    if (raw) saved = JSON.parse(raw);
+  } catch {
+    // Ignore
+  }
+
+  state.episodeFolders = episodes.map((ep) => ({
+    ...ep,
+    status: (saved.statuses && saved.statuses[ep.name]) || "unreviewed",
+    removedClips: []
+  }));
+  state.notes = Array.isArray(saved.notes) ? saved.notes : [];
+  state.redos = Array.isArray(saved.redos) ? saved.redos : [];
+  state.activeEpisodeId = "";
+  state.activeClipIndex = -1;
+
+  el.folderPill.textContent = `${rootName} (${state.episodeFolders.length}集)`;
+  el.folderPill.title = rootName;
+
+  renderEpisodeFolders();
+  renderNotes();
+  renderRedos();
+
+  if (autoPlayFirst || state.episodeFolders.length === 1) {
+    loadAndPlayEpisode(state.episodeFolders[0], 0);
+  } else {
+    showToast(`已载入 ${state.episodeFolders.length} 个分集！拖动右侧任意一集到播放框即可按顺序连播翻译`, 4200);
+  }
+}
+
+async function pickRootFolder() {
+  if (typeof window.showDirectoryPicker === "function") {
+    try {
+      const dirHandle = await window.showDirectoryPicker({ mode: "read" });
+      const episodes = await parseDirectoryHandle(dirHandle);
+      applyLoadedEpisodes(episodes, dirHandle.name, false);
+      return;
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+  }
+  el.inputRootFolder.value = "";
+  el.inputRootFolder.click();
+}
+
+/* ---------------- Playback & Stage ---------------- */
+function updateTimelineStrip() {
+  const ep = getActiveEpisode();
+  if (!ep || state.activeClipIndex < 0) {
+    el.epTimelineInfo.textContent = "未播放分集";
+    return;
+  }
+  const curMs = Math.floor((el.player.currentTime || 0) * 1000);
+  const mergedCur = getClipOffsetMs(ep, state.activeClipIndex) + curMs;
+  const totalMs = getEpisodeTotalMs(ep);
+  el.epTimelineInfo.textContent = `${ep.name} · 第 ${state.activeClipIndex + 1}/${ep.clips.length} 段 · 整集 ${formatMs(
+    mergedCur
+  )} / ${formatMs(totalMs)}`;
+}
+
+async function loadAndPlayEpisode(ep, startClipIdx = 0) {
+  if (!ep || ep.clips.length === 0) return;
+
+  const isDifferentEp = state.activeEpisodeId !== ep.id;
+  state.activeEpisodeId = ep.id;
+  state.activeClipIndex = Math.max(0, Math.min(ep.clips.length - 1, startClipIdx || 0));
+
+  el.emptyStage.style.display = "none";
+  renderEpisodeFolders();
+  renderClipStrip();
+  renderSubRail();
+  if (state.notesOnlyCurrent) renderNotes();
+  if (state.redosOnlyCurrent) renderRedos();
+
+  await playClipAtIndex(state.activeClipIndex, 0);
+  hydrateEpisodeDurations(ep);
+
+  if (isDifferentEp || ep.clips.some((c) => c.status === "idle")) {
+    startEpisodePipeline(ep, { retranslateOnly: false, forceReset: false });
+  }
+}
+
+async function playClipAtIndex(clipIdx, seekSec = 0) {
+  const ep = getActiveEpisode();
+  if (!ep || clipIdx < 0 || clipIdx >= ep.clips.length) return;
+
+  state.activeClipIndex = clipIdx;
+  const clip = ep.clips[clipIdx];
+
+  if (!state.blobUrls.has(clip.id)) {
+    state.blobUrls.set(clip.id, URL.createObjectURL(clip.file));
+  }
+  const srcUrl = state.blobUrls.get(clip.id);
+
+  el.player.src = srcUrl;
+  el.player.load();
+  state.lastSubKey = "";
+  updateSubtitleOverlay();
+  renderClipStrip();
+  updateRedoTargetHint();
+  if (state.subRailScope === "clip") renderSubRail();
+  else syncSubRailActiveHighlight(Math.floor((seekSec || 0) * 1000));
+  updateTimelineStrip();
+
+  const onMeta = () => {
+    if (Number.isFinite(el.player.duration) && el.player.duration > 0) {
+      clip.duration = el.player.duration;
+      renderClipStrip();
+      updateTimelineStrip();
+    }
+    if (typeof seekSec === "number" && seekSec > 0) {
+      el.player.currentTime = seekSec;
+    }
+    el.player.play().catch(() => {});
+  };
+  el.player.addEventListener("loadedmetadata", onMeta, { once: true });
+}
+
+/* ---------------- Subtitle Overlay & Left Rail ---------------- */
+function updateSubtitleOverlay() {
+  const clip = getActiveClip();
+  if (!clip) {
+    el.subBox.style.display = "none";
+    el.subPendingBadge.style.display = "none";
+    return;
+  }
+
+  const mode = el.selSubMode.value;
+  if (mode === "off") {
+    el.subBox.style.display = "none";
+    el.subPendingBadge.style.display = "none";
+    syncSubRailActiveHighlight(Math.floor((el.player.currentTime || 0) * 1000));
+    return;
+  }
+
+  const ms = Math.floor((el.player.currentTime || 0) * 1000);
+  const active = (clip.cues || []).find((c) => ms >= c.startMs && ms <= c.endMs);
+
+  if (active) {
+    el.subPendingBadge.style.display = "none";
+    const key = `${clip.id}|${active.startMs}|${mode}|${active.tr}|${active.orig}`;
+    if (state.lastSubKey !== key) {
+      state.lastSubKey = key;
+      const trText = active.tr || active.orig || "";
+      if (mode === "zh") {
+        el.subZh.textContent = trText;
+        el.subOrig.style.display = "none";
+      } else if (mode === "bilingual") {
+        el.subZh.textContent = trText;
+        el.subOrig.textContent = active.orig && active.orig !== trText ? active.orig : "";
+        el.subOrig.style.display = el.subOrig.textContent ? "block" : "none";
+      } else {
+        el.subZh.textContent = active.orig || "";
+        el.subOrig.style.display = "none";
+      }
+    }
+    el.subBox.style.display = el.subZh.textContent || el.subOrig.textContent ? "block" : "none";
+  } else {
+    el.subBox.style.display = "none";
+    state.lastSubKey = "";
+    el.subPendingBadge.style.display = clip.status === "working" ? "flex" : "none";
+    if (clip.status === "working") {
+      el.subPendingBadge.textContent = state.workerDownloadHint
+        ? `AI 模型：${state.workerDownloadHint}`
+        : `正在识别 + 翻译「${clip.name}」...`;
+    }
+  }
+  syncSubRailActiveHighlight(ms);
+}
+
+function renderSubRail() {
+  const ep = getActiveEpisode();
+  if (!ep || ep.clips.length === 0) {
+    el.subRailTitle.textContent = "字幕时间轴 (0)";
+    el.subRailList.innerHTML = `<div class="sub-rail-empty">载入视频后，这里会按顺序显示整集台词。<br />播放时自动跟随跳转，点击任意台词即可定位到对应视频画面。</div>`;
+    return;
+  }
+
+  const scopeClipOnly = state.subRailScope === "clip";
+  let totalCount = 0;
+  const frag = document.createDocumentFragment();
+
+  const activeClip = getActiveClip();
+  if (activeClip && activeClip.status === "working" && activeClip.cues.length === 0) {
+    const statusCard = document.createElement("div");
+    statusCard.className = "sub-rail-status-card";
+    statusCard.innerHTML = state.workerDownloadHint
+      ? `<b>🧠 浏览器正在准备本地 AI 模型</b><br />${escapeHtml(state.workerDownloadHint)}<br /><span style="opacity:.85;">仅首次使用需缓存，之后离线秒开</span>`
+      : `<b>⚡ 正在提取音轨并识别翻译</b><br />当前片段：${escapeHtml(activeClip.name)}`;
+    frag.appendChild(statusCard);
+  }
+
+  ep.clips.forEach((clip, clipIdx) => {
+    if (scopeClipOnly && clipIdx !== state.activeClipIndex) return;
+    const cues = clip.cues || [];
+    totalCount += cues.length;
+
+    const grp = document.createElement("div");
+    grp.className = "sub-rail-group";
+    const stTxt =
+      clip.status === "done"
+        ? "✓"
+        : clip.status === "working"
+        ? "⚡ 识别中"
+        : clip.status === "error"
+        ? "⚠ 异常"
+        : "待识别";
+    grp.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${
+      clipIdx + 1
+    }. ${escapeHtml(clip.name)}</span><span>${stTxt}</span>`;
+    frag.appendChild(grp);
+
+    if (cues.length === 0) {
+      const emptyRow = document.createElement("div");
+      emptyRow.style.cssText = "font-size:11px; color:var(--muted); padding:4px 8px;";
+      emptyRow.textContent =
+        clip.status === "done"
+          ? "（该片段暂无人声台词）"
+          : clip.status === "error"
+          ? `（${clip.error || "识别失败"}）`
+          : "（排队识别并翻译中...）";
+      frag.appendChild(emptyRow);
+      return;
+    }
+
+    const clipOffsetMs = getClipOffsetMs(ep, clipIdx);
+    cues.forEach((c, cIdx) => {
+      const item = document.createElement("div");
+      item.className = "sub-rail-item";
+      item.id = `sri_${clipIdx}_${cIdx}`;
+
+      const segTime = formatMs(c.startMs);
+      const totalTime =
+        clipIdx > 0 || ep.clips.length > 1 ? ` · 整集 ${formatMs(clipOffsetMs + c.startMs)}` : "";
+      const trTxt = c.tr || c.orig || "";
+      const origHtml =
+        c.orig && trTxt && c.orig !== trTxt ? `<div class="sub-rail-orig">${escapeHtml(c.orig)}</div>` : "";
+      item.innerHTML = `
+        <div class="sub-rail-meta">
+          <span>▶ ${segTime}${totalTime}</span>
+          ${c.trFailed ? '<span style="color:var(--amber-text);">待重译</span>' : ""}
+        </div>
+        <div class="sub-rail-zh">${escapeHtml(trTxt)}</div>
+        ${origHtml}
+      `;
+      item.onclick = () => {
+        const seekSec = Math.max(0, (c.startMs || 0) / 1000);
+        if (clipIdx === state.activeClipIndex) {
+          el.player.currentTime = seekSec;
+          el.player.play().catch(() => {});
+        } else {
+          playClipAtIndex(clipIdx, seekSec);
+        }
+      };
+      frag.appendChild(item);
+    });
+  });
+
+  el.subRailTitle.textContent = `字幕时间轴 (${totalCount})`;
+  el.subRailList.innerHTML = "";
+  el.subRailList.appendChild(frag);
+  state.lastActiveRailKey = "";
+  syncSubRailActiveHighlight(Math.floor((el.player.currentTime || 0) * 1000));
+}
+
+function syncSubRailActiveHighlight(ms) {
+  const ep = getActiveEpisode();
+  const clip = getActiveClip();
+  if (!ep || !clip) return;
+  const cues = clip.cues || [];
+  let matchIdx = -1;
+  for (let i = 0; i < cues.length; i++) {
+    if (ms >= cues[i].startMs && ms <= cues[i].endMs) {
+      matchIdx = i;
+      break;
+    }
+  }
+
+  const key = matchIdx >= 0 ? `${state.activeClipIndex}:${matchIdx}` : "";
+  if (key === state.lastActiveRailKey) return;
+  state.lastActiveRailKey = key;
+
+  el.subRailList.querySelectorAll(".sub-rail-item.active").forEach((n) => n.classList.remove("active"));
+  if (matchIdx >= 0) {
+    const target = document.getElementById(`sri_${state.activeClipIndex}_${matchIdx}`);
+    if (target) {
+      target.classList.add("active");
+      if (el.chkSubAutoScroll && el.chkSubAutoScroll.checked) {
+        target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    }
+  }
+}
+
+/* ---------------- Editable Clip Strip ---------------- */
+function clearClipDropMarkers() {
+  el.clipStrip.querySelectorAll(".clip-pill").forEach((p) => {
+    p.classList.remove("drop-before", "drop-after");
+  });
+}
+
+function refreshEpisodeDerivedState(ep) {
+  if (!ep) return;
+  renderClipStrip();
+  renderEpisodeFolders();
+  renderSubRail();
+  updateTimelineStrip();
+  updateEpisodeProgressLabel(ep);
+}
+
+function moveClipInEpisode(fromIdx, delta) {
+  const ep = getActiveEpisode();
+  if (!ep) return;
+  const toIdx = fromIdx + delta;
+  if (toIdx < 0 || toIdx >= ep.clips.length) return;
+  reorderClipInEpisode(fromIdx, toIdx);
+}
+
+function reorderClipInEpisode(fromIdx, toIdx) {
+  const ep = getActiveEpisode();
+  if (
+    !ep ||
+    fromIdx === toIdx ||
+    fromIdx < 0 ||
+    toIdx < 0 ||
+    fromIdx >= ep.clips.length ||
+    toIdx >= ep.clips.length
+  ) {
+    return;
+  }
+  const activeClipObj = getActiveClip();
+  const [moved] = ep.clips.splice(fromIdx, 1);
+  ep.clips.splice(toIdx, 0, moved);
+  if (activeClipObj) {
+    const nextIdx = ep.clips.indexOf(activeClipObj);
+    if (nextIdx >= 0) state.activeClipIndex = nextIdx;
+  }
+  refreshEpisodeDerivedState(ep);
+  showToast(`已调整顺序：${moved.name} -> 第 ${toIdx + 1} 段`);
+}
+
+function removeClipFromEpisode(idx) {
+  const ep = getActiveEpisode();
+  if (!ep || idx < 0 || idx >= ep.clips.length) return;
+  if (ep.clips.length <= 1) {
+    showToast("本集至少需要保留 1 个片段；如需替换，请先点右端「+ 追加片段」再删除旧段");
+    return;
+  }
+
+  const activeClipObj = getActiveClip();
+  const [removed] = ep.clips.splice(idx, 1);
+  ep.removedClips = ep.removedClips || [];
+  ep.removedClips.push({ clip: removed, origIdx: idx });
+
+  const wasPlayingRemoved = activeClipObj === removed;
+  if (wasPlayingRemoved) {
+    const nextIdx = Math.min(idx, ep.clips.length - 1);
+    refreshEpisodeDerivedState(ep);
+    playClipAtIndex(nextIdx, 0);
+  } else {
+    const nextIdx = ep.clips.indexOf(activeClipObj);
+    if (nextIdx >= 0) state.activeClipIndex = nextIdx;
+    refreshEpisodeDerivedState(ep);
+  }
+  showToast(`已移出片段「${removed.name}」，导出字幕时将跳过它（可点「↩ 撤销删除」找回）`, 3500);
+}
+
+function restoreRemovedClip() {
+  const ep = getActiveEpisode();
+  if (!ep || !ep.removedClips || ep.removedClips.length === 0) return;
+  const activeClipObj = getActiveClip();
+  const { clip, origIdx } = ep.removedClips.pop();
+  const insertAt = Math.max(0, Math.min(ep.clips.length, origIdx));
+  ep.clips.splice(insertAt, 0, clip);
+  if (activeClipObj) {
+    const nextIdx = ep.clips.indexOf(activeClipObj);
+    if (nextIdx >= 0) state.activeClipIndex = nextIdx;
+  }
+  refreshEpisodeDerivedState(ep);
+  showToast(`已恢复片段：${clip.name}`);
+}
+
+function appendClipsToActiveEpisode(fileList) {
+  const ep = getActiveEpisode();
+  if (!ep) return;
+  const added = buildClipsFromFiles(fileList, ep.name);
+  if (added.length === 0) {
+    showToast("未检测到支持的视频文件");
+    return;
+  }
+  for (const clip of added) {
+    ep.clips.push(clip);
+  }
+  refreshEpisodeDerivedState(ep);
+  hydrateEpisodeDurations(ep);
+  startEpisodePipeline(ep, { retranslateOnly: false, forceReset: false });
+  showToast(`已向「${ep.name}」追加 ${added.length} 个片段`);
+}
+
+function renderClipStrip() {
+  const ep = getActiveEpisode();
+  if (!ep || ep.clips.length === 0) {
+    el.clipStrip.classList.remove("show");
+    el.clipStrip.innerHTML = "";
+    return;
+  }
+
+  el.clipStrip.classList.add("show");
+  el.clipStrip.innerHTML = "";
+
+  ep.clips.forEach((c, idx) => {
+    const clipRedoCnt = state.redos.filter(
+      (r) => r.episodeName === ep.name && r.clipFileName === c.name && !r.done
+    ).length;
+
+    const pill = document.createElement("div");
+    pill.className =
+      "clip-pill" + (idx === state.activeClipIndex ? " active" : "") + (clipRedoCnt > 0 ? " has-redo" : "");
+    pill.draggable = true;
+    pill.title = "点击播放该段；可拖动前后调整顺序，或点 ◀ / ▶ / ✕ 管理版本";
+
+    const statusIcon =
+      c.status === "done" ? "✓" : c.status === "working" ? "⚡" : c.status === "error" ? "⚠" : "";
+    const durTxt = c.duration > 0 ? ` (${formatMs(Math.round(c.duration * 1000))})` : "";
+
+    pill.innerHTML = `
+      <span class="clip-drag">⋮⋮</span>
+      <span class="clip-label">${idx + 1}. ${escapeHtml(c.name)}${durTxt}</span>
+      <span class="clip-state">${statusIcon}</span>
+      ${clipRedoCnt > 0 ? `<span class="clip-redo-pill" title="该段有 ${clipRedoCnt} 条待重做标记">🔁${clipRedoCnt}</span>` : ""}
+      <span class="clip-ops">
+        <button type="button" class="clip-op-btn prev" title="前移一段" ${idx === 0 ? "disabled" : ""}>◀</button>
+        <button type="button" class="clip-op-btn next" title="后移一段" ${idx === ep.clips.length - 1 ? "disabled" : ""}>▶</button>
+        <button type="button" class="clip-op-btn del" title="从本集移除该片段（例如删去多余的重跑版本）">✕</button>
+      </span>
+    `;
+
+    pill.addEventListener("click", (e) => {
+      if (e.target.closest(".clip-op-btn")) return;
+      playClipAtIndex(idx, 0);
+      if (c.status === "idle" && !state.pipelineRunning) {
+        startEpisodePipeline(ep);
+      }
+    });
+    pill.querySelector(".prev").addEventListener("click", (e) => {
+      e.stopPropagation();
+      moveClipInEpisode(idx, -1);
+    });
+    pill.querySelector(".next").addEventListener("click", (e) => {
+      e.stopPropagation();
+      moveClipInEpisode(idx, 1);
+    });
+    pill.querySelector(".del").addEventListener("click", (e) => {
+      e.stopPropagation();
+      removeClipFromEpisode(idx);
+    });
+
+    pill.addEventListener("dragstart", (e) => {
+      e.stopPropagation();
+      state.draggingClipIndex = idx;
+      if (e.dataTransfer) {
+        e.dataTransfer.setData("text/x-clip-index", String(idx));
+        e.dataTransfer.effectAllowed = "move";
+      }
+    });
+    pill.addEventListener("dragover", (e) => {
+      if (state.draggingClipIndex < 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearClipDropMarkers();
+      const rect = pill.getBoundingClientRect();
+      const after = e.clientX - rect.left > rect.width / 2;
+      pill.classList.add(after ? "drop-after" : "drop-before");
+    });
+    pill.addEventListener("dragleave", () => {
+      pill.classList.remove("drop-before", "drop-after");
+    });
+    pill.addEventListener("drop", (e) => {
+      if (state.draggingClipIndex < 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const fromIdx = state.draggingClipIndex;
+      state.draggingClipIndex = -1;
+      const rect = pill.getBoundingClientRect();
+      const after = e.clientX - rect.left > rect.width / 2;
+      clearClipDropMarkers();
+      let targetIdx = idx + (after ? 1 : 0);
+      if (fromIdx < targetIdx) targetIdx--;
+      targetIdx = Math.max(0, Math.min(ep.clips.length - 1, targetIdx));
+      reorderClipInEpisode(fromIdx, targetIdx);
+    });
+    pill.addEventListener("dragend", () => {
+      state.draggingClipIndex = -1;
+      clearClipDropMarkers();
+    });
+
+    el.clipStrip.appendChild(pill);
+  });
+
+  const toolsWrap = document.createElement("div");
+  toolsWrap.className = "clip-strip-tools";
+
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.className = "btn btn-xs";
+  addBtn.textContent = "+ 追加片段";
+  addBtn.title = "往当前这一集里追加新的生成片段，方便对比并删去旧版本";
+  addBtn.onclick = () => {
+    el.inputAppendClips.value = "";
+    el.inputAppendClips.click();
+  };
+  toolsWrap.appendChild(addBtn);
+
+  const removedCnt = ep.removedClips ? ep.removedClips.length : 0;
+  if (removedCnt > 0) {
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "btn btn-xs btn-amber";
+    undoBtn.textContent = `↩ 撤销删除 (${removedCnt})`;
+    undoBtn.title = "恢复刚刚从本集移出的片段";
+    undoBtn.onclick = restoreRemovedClip;
+    toolsWrap.appendChild(undoBtn);
+  }
+
+  el.clipStrip.appendChild(toolsWrap);
+}
+
+/* ---------------- Episode Folder Sidebar ---------------- */
+function renderEpisodeFolders() {
+  const approved = state.episodeFolders.filter((e) => e.status === "approved").length;
+  const needsFix = state.episodeFolders.filter((e) => e.status === "needsfix").length;
+  el.epTitle.textContent = `分集文件夹 (${state.episodeFolders.length})`;
+  el.epStats.textContent = `通过 ${approved} · 需改 ${needsFix}`;
+
+  el.epList.innerHTML = "";
+  const filtered = state.episodeFolders.filter((e) => {
+    if (state.epFilter === "all") return true;
+    return e.status === state.epFilter;
+  });
+
+  if (filtered.length === 0) {
+    el.epList.innerHTML = `<div style="color:var(--muted); padding:20px 8px; text-align:center;">暂无分集（点击左上角「打开总文件夹」或直接拖入视频文件夹）</div>`;
+    return;
+  }
+
+  filtered.forEach((ep) => {
+    const div = document.createElement("div");
+    div.className = "ep-folder-card" + (ep.id === state.activeEpisodeId ? " active" : "");
+    div.setAttribute("draggable", "true");
+
+    const badgeCls =
+      ep.status === "approved" ? "st-approved" : ep.status === "needsfix" ? "st-needsfix" : "st-unreviewed";
+    const badgeTxt = ep.status === "approved" ? "通过" : ep.status === "needsfix" ? "需改" : "未审";
+    const noteCnt = state.notes.filter((n) => n.episodeName === ep.name).length;
+    const redoPendingCnt = state.redos.filter((r) => r.episodeName === ep.name && !r.done).length;
+    const allClipsDone = ep.clips.length > 0 && ep.clips.every((c) => c.status === "done");
+
+    div.innerHTML = `
+      <span class="ep-drag-handle" title="按住拖到左侧播放框">⋮⋮</span>
+      <span class="ep-badge ${badgeCls}">${badgeTxt}</span>
+      <span class="ep-name" title="${escapeHtml(ep.name)}">${escapeHtml(ep.name)}</span>
+      <span class="ep-count-pill">${ep.clips.length}段${allClipsDone ? " ✓" : ""}</span>
+      ${redoPendingCnt > 0 ? `<span class="ep-meta" title="待重做素材标记">🔁${redoPendingCnt}</span>` : ""}
+      ${noteCnt > 0 ? `<span class="ep-meta">${noteCnt}条</span>` : ""}
+    `;
+
+    div.addEventListener("dragstart", (e) => {
+      state.draggingEpisodeId = ep.id;
+      if (e.dataTransfer) {
+        e.dataTransfer.setData("text/x-episode-id", ep.id);
+        e.dataTransfer.effectAllowed = "copy";
+      }
+    });
+    div.addEventListener("dragend", () => {
+      state.draggingEpisodeId = "";
+      el.videoWrap.classList.remove("player-drop-active");
+    });
+    div.onclick = () => loadAndPlayEpisode(ep, 0);
+
+    el.epList.appendChild(div);
+  });
+}
+
+/* ---------------- Review Notes & Redo Mode ---------------- */
+function updateRedoTargetHint() {
+  const ep = getActiveEpisode();
+  const clip = getActiveClip();
+  if (!ep || !clip) {
+    el.redoTargetHint.textContent = "未选择片段";
+    return;
+  }
+  el.redoTargetHint.textContent = `第 ${state.activeClipIndex + 1} 段 · ${clip.name}`;
+  el.redoTargetHint.title = `${ep.name} / ${clip.name}`;
+}
+
+function renderTagChips() {
+  el.tagChips.innerHTML = "";
+  ISSUE_TAGS.forEach((tag) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tag-chip" + (state.selectedTags.has(tag) ? " selected" : "");
+    btn.textContent = tag;
+    btn.onclick = () => {
+      if (state.selectedTags.has(tag)) state.selectedTags.delete(tag);
+      else state.selectedTags.add(tag);
+      renderTagChips();
+      el.noteInput.focus();
+    };
+    el.tagChips.appendChild(btn);
+  });
+}
+
+function renderRedoTagChips() {
+  el.redoTagChips.innerHTML = "";
+  REDO_TAGS.forEach((tag) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tag-chip redo-chip" + (state.selectedRedoTags.has(tag) ? " selected" : "");
+    btn.textContent = tag;
+    btn.onclick = () => {
+      if (state.selectedRedoTags.has(tag)) state.selectedRedoTags.delete(tag);
+      else state.selectedRedoTags.add(tag);
+      renderRedoTagChips();
+      el.redoInput.focus();
+    };
+    el.redoTagChips.appendChild(btn);
+  });
+}
+
+function enterQuickMark() {
+  const ep = getActiveEpisode();
+  const clip = getActiveClip();
+  if (!ep || !clip) {
+    showToast("请先拖入一集视频播放再打点批注");
+    return;
+  }
+  setReviewMode("note", true);
+  state.wasPlayingBeforeMark = !el.player.paused;
+  if (state.wasPlayingBeforeMark) el.player.pause();
+  state.capturedMs = Math.floor((el.player.currentTime || 0) * 1000);
+  el.composerTime.textContent = formatMs(state.capturedMs);
+  if (el.sidebar.classList.contains("hidden")) {
+    el.sidebar.classList.remove("hidden");
+    el.btnToggleSidebar.textContent = "隐藏侧边栏";
+  }
+  el.noteInput.focus();
+}
+
+function enterQuickRedo() {
+  const ep = getActiveEpisode();
+  const clip = getActiveClip();
+  if (!ep || !clip) {
+    showToast("请先打开要审核的片段再标记重做");
+    return;
+  }
+  setReviewMode("redo", true);
+  updateRedoTargetHint();
+  state.wasPlayingBeforeRedo = !el.player.paused;
+  if (state.wasPlayingBeforeRedo) el.player.pause();
+  const curMs = Math.floor((el.player.currentTime || 0) * 1000);
+  const clipDur = Math.round((clip.duration || el.player.duration || 0) * 1000) || curMs + 5000;
+  state.redoStartMs = curMs;
+  state.redoEndMs = Math.min(clipDur, curMs + 5000);
+  if (state.redoEndMs <= state.redoStartMs) state.redoEndMs = state.redoStartMs + 2000;
+  el.redoStartPill.textContent = formatMs(state.redoStartMs);
+  el.redoEndPill.textContent = formatMs(state.redoEndMs);
+  if (el.sidebar.classList.contains("hidden")) {
+    el.sidebar.classList.remove("hidden");
+    el.btnToggleSidebar.textContent = "隐藏侧边栏";
+  }
+  el.redoInput.focus();
+}
+
+function saveCurrentNote() {
+  const ep = getActiveEpisode();
+  const clip = getActiveClip();
+  if (!ep || !clip) {
+    showToast("请先打开视频");
+    return;
+  }
+  const comment = el.noteInput.value.trim();
+  const tags = Array.from(state.selectedTags).join(", ");
+  if (!comment && !tags) {
+    showToast("请至少选择一个问题标签或填写修改意见");
+    el.noteInput.focus();
+    return;
+  }
+
+  const ms = state.capturedMs > 0 ? state.capturedMs : Math.floor((el.player.currentTime || 0) * 1000);
+  const mergedMs = getClipOffsetMs(ep, state.activeClipIndex) + ms;
+
+  state.notes.push({
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    episodeName: ep.name,
+    clipFileName: clip.name,
+    clipIndex: state.activeClipIndex,
+    timeMs: ms,
+    mergedTimeMs: mergedMs,
+    tags,
+    comment
+  });
+
+  if (ep.status === "unreviewed") ep.status = "needsfix";
+
+  el.noteInput.value = "";
+  state.selectedTags.clear();
+  state.capturedMs = 0;
+  el.composerTime.textContent = "00:00";
+  renderTagChips();
+  renderEpisodeFolders();
+  renderNotes();
+  persistReview();
+  showToast(`已记录批注：${ep.name} / ${clip.name} · ${formatMs(ms)}`);
+
+  if (state.wasPlayingBeforeMark) {
+    state.wasPlayingBeforeMark = false;
+    el.player.play().catch(() => {});
+  }
+}
+
+function renderNotes() {
+  const activeEp = getActiveEpisode();
+  const visible = state.notes.filter(
+    (n) => !state.notesOnlyCurrent || (activeEp && n.episodeName === activeEp.name)
+  );
+  const epOrder = new Map(state.episodeFolders.map((e, i) => [e.name, i]));
+  visible.sort((a, b) => {
+    const oa = epOrder.has(a.episodeName) ? epOrder.get(a.episodeName) : 99999;
+    const ob = epOrder.has(b.episodeName) ? epOrder.get(b.episodeName) : 99999;
+    if (oa !== ob) return oa - ob;
+    const ca = typeof a.clipIndex === "number" ? a.clipIndex : 0;
+    const cb = typeof b.clipIndex === "number" ? b.clipIndex : 0;
+    return ca !== cb ? ca - cb : a.timeMs - b.timeMs;
+  });
+
+  el.badgeNoteCount.textContent = String(state.notes.length);
+  el.notesTitle.textContent = `修改批注 (${visible.length})`;
+  el.notesList.innerHTML = "";
+  if (visible.length === 0) {
+    el.notesList.innerHTML = `<div style="color:var(--muted); padding:18px 6px; text-align:center;">暂无批注，看片时按 <b>M</b> 即可打点记录</div>`;
+    return;
+  }
+
+  visible.forEach((n) => {
+    const card = document.createElement("div");
+    card.className = "note-card";
+    const clipLabel = n.clipFileName ? ` · ${n.clipFileName}` : "";
+    card.innerHTML = `
+      <div class="note-head">
+        <button class="note-jump">${escapeHtml(n.episodeName)}${escapeHtml(clipLabel)} @ ${formatMs(
+      n.timeMs
+    )} ▶</button>
+        <button class="btn btn-red btn-sm">删除</button>
+      </div>
+      ${n.tags ? `<div class="note-tags">[${escapeHtml(n.tags)}]</div>` : ""}
+      <div class="note-text">${escapeHtml(n.comment || "（无文字说明）")}</div>
+    `;
+    card.querySelector(".note-jump").onclick = async () => {
+      const ep = state.episodeFolders.find((e) => e.name === n.episodeName);
+      if (!ep) return;
+      let clipIdx = ep.clips.findIndex((c) => c.name === n.clipFileName);
+      if (clipIdx < 0) clipIdx = 0;
+      const jumpSec = Math.max(0, n.timeMs / 1000 - 1);
+      if (state.activeEpisodeId !== ep.id) {
+        await loadAndPlayEpisode(ep, clipIdx);
+      }
+      await playClipAtIndex(clipIdx, jumpSec);
+    };
+    card.querySelector(".btn-red").onclick = () => {
+      state.notes = state.notes.filter((x) => x.id !== n.id);
+      renderEpisodeFolders();
+      renderNotes();
+      persistReview();
+    };
+    el.notesList.appendChild(card);
+  });
+}
+
+function saveCurrentRedo() {
+  const ep = getActiveEpisode();
+  const clip = getActiveClip();
+  if (!ep || !clip) {
+    showToast("请先打开视频片段");
+    return;
+  }
+  const reason = el.redoInput.value.trim();
+  const tags = Array.from(state.selectedRedoTags).join(", ");
+  if (!reason && !tags) {
+    showToast("请选择重做问题标签或输入重做要求");
+    el.redoInput.focus();
+    return;
+  }
+
+  const fullClip = Boolean(el.chkRedoFullClip.checked);
+  const startMs = fullClip ? 0 : Math.min(state.redoStartMs, state.redoEndMs);
+  const endMs = fullClip
+    ? Math.round((clip.duration || 0) * 1000)
+    : Math.max(state.redoStartMs, state.redoEndMs);
+
+  state.redos.push({
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    episodeName: ep.name,
+    clipFileName: clip.name,
+    clipIndex: state.activeClipIndex,
+    fullClip,
+    startMs,
+    endMs,
+    tags,
+    reason,
+    done: false
+  });
+
+  if (ep.status === "unreviewed") ep.status = "needsfix";
+
+  el.redoInput.value = "";
+  el.chkRedoFullClip.checked = false;
+  el.redoRangeRow.style.opacity = "1";
+  state.selectedRedoTags.clear();
+  renderRedoTagChips();
+  renderClipStrip();
+  renderEpisodeFolders();
+  renderRedos();
+  persistReview();
+  showToast(`已添加重做标记：${ep.name} / 第 ${state.activeClipIndex + 1} 段`);
+
+  if (state.wasPlayingBeforeRedo) {
+    state.wasPlayingBeforeRedo = false;
+    el.player.play().catch(() => {});
+  }
+}
+
+function renderRedos() {
+  const activeEp = getActiveEpisode();
+  const visible = state.redos.filter(
+    (r) => !state.redosOnlyCurrent || (activeEp && r.episodeName === activeEp.name)
+  );
+  const epOrder = new Map(state.episodeFolders.map((e, i) => [e.name, i]));
+  visible.sort((a, b) => {
+    if (Boolean(a.done) !== Boolean(b.done)) return a.done ? 1 : -1;
+    const oa = epOrder.has(a.episodeName) ? epOrder.get(a.episodeName) : 99999;
+    const ob = epOrder.has(b.episodeName) ? epOrder.get(b.episodeName) : 99999;
+    if (oa !== ob) return oa - ob;
+    const ca = typeof a.clipIndex === "number" ? a.clipIndex : 0;
+    const cb = typeof b.clipIndex === "number" ? b.clipIndex : 0;
+    return ca !== cb ? ca - cb : (a.startMs || 0) - (b.startMs || 0);
+  });
+
+  const pendingTotal = state.redos.filter((r) => !r.done).length;
+  el.badgeRedoCount.textContent = String(pendingTotal);
+  el.redosTitle.textContent = `素材重做清单 (${visible.length})`;
+  el.redoList.innerHTML = "";
+
+  if (visible.length === 0) {
+    el.redoList.innerHTML = `<div style="color:var(--muted); padding:18px 6px; text-align:center; line-height:1.6;">暂无重做标记<br />审素材时按 <b>R</b> 即可记录哪段哪几秒需要重跑</div>`;
+    return;
+  }
+
+  visible.forEach((r) => {
+    const card = document.createElement("div");
+    card.className = "note-card redo-card" + (r.done ? " done" : "");
+    const rangeStr = r.fullClip ? "整段重做" : `${formatMs(r.startMs)} ~ ${formatMs(r.endMs)}`;
+    card.innerHTML = `
+      <div class="note-head">
+        <button class="note-jump redo-jump" title="跳到该片段指定位置">${escapeHtml(r.episodeName)} · ${escapeHtml(
+      r.clipFileName
+    )} [${rangeStr}] ▶</button>
+        <div style="display:flex; gap:4px; flex-shrink:0;">
+          <button class="btn btn-xs ${r.done ? "btn-green" : ""}">${r.done ? "已重跑 ✓" : "待重做"}</button>
+          <button class="btn btn-red btn-xs">删除</button>
+        </div>
+      </div>
+      ${r.tags ? `<div class="note-tags">[${escapeHtml(r.tags)}]</div>` : ""}
+      <div class="note-text">${escapeHtml(r.reason || "（未填文字要求）")}</div>
+    `;
+    card.querySelector(".redo-jump").onclick = async () => {
+      const ep = state.episodeFolders.find((e) => e.name === r.episodeName);
+      if (!ep) return;
+      let clipIdx = ep.clips.findIndex((c) => c.name === r.clipFileName);
+      if (clipIdx < 0) clipIdx = 0;
+      const jumpSec = r.fullClip ? 0 : Math.max(0, (r.startMs || 0) / 1000 - 0.5);
+      if (state.activeEpisodeId !== ep.id) {
+        await loadAndPlayEpisode(ep, clipIdx);
+      }
+      await playClipAtIndex(clipIdx, jumpSec);
+    };
+    const btns = card.querySelectorAll(".note-head .btn-xs");
+    btns[0].onclick = () => {
+      r.done = !r.done;
+      renderClipStrip();
+      renderEpisodeFolders();
+      renderRedos();
+      persistReview();
+    };
+    btns[1].onclick = () => {
+      state.redos = state.redos.filter((x) => x.id !== r.id);
+      renderClipStrip();
+      renderEpisodeFolders();
+      renderRedos();
+      persistReview();
+    };
+    el.redoList.appendChild(card);
+  });
+}
+
+async function copyTextToClipboard(text, okMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(okMsg, 3200);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    showToast(okMsg, 3200);
+  }
+}
+
+function copyReviewSummary() {
+  if (state.episodeFolders.length === 0 && state.notes.length === 0) {
+    showToast("暂无可复制的审片内容");
+    return;
+  }
+  const lines = [];
+  lines.push(`【短剧审片修改意见】项目：${state.rootName || "未命名"}`);
+  const needs = state.episodeFolders.filter((e) => e.status === "needsfix").map((e) => e.name);
+  const pass = state.episodeFolders.filter((e) => e.status === "approved").map((e) => e.name);
+  if (needs.length) lines.push(`需修改分集：${needs.join("、")}`);
+  if (pass.length) lines.push(`已通过分集：${pass.join("、")}`);
+  lines.push("");
+
+  const grouped = new Map();
+  for (const n of state.notes) {
+    if (!grouped.has(n.episodeName)) grouped.set(n.episodeName, []);
+    grouped.get(n.episodeName).push(n);
+  }
+  for (const [epName, items] of grouped.entries()) {
+    lines.push(`▼ ${epName}`);
+    items.sort((a, b) => (a.clipIndex || 0) - (b.clipIndex || 0) || a.timeMs - b.timeMs);
+    for (const item of items) {
+      const tagStr = item.tags ? `[${item.tags}] ` : "";
+      const clipStr = item.clipFileName ? `(${item.clipFileName}) ` : "";
+      lines.push(`  - ${clipStr}${formatMs(item.timeMs)} ${tagStr}${item.comment || ""}`);
+    }
+    lines.push("");
+  }
+
+  copyTextToClipboard(lines.join("\n").trim(), "已复制修改批注清单，可直接粘贴到微信 / 飞书！");
+}
+
+function copyRedoSummary() {
+  const pending = state.redos.filter((r) => !r.done);
+  if (pending.length === 0) {
+    showToast("暂无待重做的素材标记");
+    return;
+  }
+  const lines = [];
+  lines.push(`【AI 素材重做清单（共 ${pending.length} 条待重跑）】项目：${state.rootName || "未命名"}`);
+  lines.push("");
+
+  const grouped = new Map();
+  for (const r of pending) {
+    if (!grouped.has(r.episodeName)) grouped.set(r.episodeName, []);
+    grouped.get(r.episodeName).push(r);
+  }
+  for (const [epName, items] of grouped.entries()) {
+    lines.push(`▼ ${epName}`);
+    items.sort((a, b) => (a.clipIndex || 0) - (b.clipIndex || 0) || (a.startMs || 0) - (b.startMs || 0));
+    for (const item of items) {
+      const rangeStr = item.fullClip ? "整段重做" : `${formatMs(item.startMs)}~${formatMs(item.endMs)}`;
+      const tagStr = item.tags ? `[${item.tags}] ` : "";
+      lines.push(`  - ${item.clipFileName} [${rangeStr}] ${tagStr}${item.reason || ""}`);
+    }
+    lines.push("");
+  }
+
+  copyTextToClipboard(lines.join("\n").trim(), "已复制待重做清单，可直接发给剪辑 / AI 重跑！");
+}
+
+/* ---------------- Pure Target-Language SRT Export ---------------- */
+function splitLongSubtitleText(text, maxChars, isCjk) {
+  const clean = text.replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim();
+  if (clean.length <= maxChars) return [clean];
+
+  const parts = [];
+  let rest = clean;
+
+  while (rest.length > maxChars) {
+    let splitAt = -1;
+    // Prefer natural pause punctuation near maxChars
+    const minCut = Math.floor(maxChars * 0.45);
+    for (let i = Math.min(maxChars, rest.length - 1); i >= minCut; i--) {
+      const ch = rest[i];
+      if (isCjk ? /[，。！？；、\s]/.test(ch) : /[\s,.;!?]/.test(ch)) {
+        splitAt = i + 1;
+        break;
+      }
+    }
+    if (splitAt <= 0) {
+      splitAt = maxChars;
+    }
+    const head = rest.slice(0, splitAt).trim();
+    if (head) parts.push(head);
+    rest = rest.slice(splitAt).trim();
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
+
+function buildJianyingCues(rawCues, targetLang, jianyingOptimize) {
+  const isCjkTarget = /^(zh|ja|ko)/i.test(targetLang);
+  const maxChars = isCjkTarget ? 16 : 38;
+  const out = [];
+
+  for (const c of rawCues) {
+    let txt = (c.text || "").trim();
+    if (!txt) continue;
+
+    if (!jianyingOptimize) {
+      out.push({ startMs: c.startMs, endMs: c.endMs, text: txt });
+      continue;
+    }
+
+    txt = txt.replace(/[，。、；：,.;:]+$/g, "").trim();
+    if (!txt) continue;
+
+    const pieces = splitLongSubtitleText(txt, maxChars, isCjkTarget).map((p) =>
+      p.replace(/[，。、；：,.;:]+$/g, "").trim()
+    ).filter(Boolean);
+
+    if (pieces.length <= 1) {
+      out.push({ startMs: c.startMs, endMs: c.endMs, text: pieces[0] || txt });
+      continue;
+    }
+
+    const totalChars = pieces.reduce((sum, p) => sum + p.length, 0) || 1;
+    const totalDur = Math.max(400, c.endMs - c.startMs);
+    let cursorMs = c.startMs;
+
+    pieces.forEach((p, idx) => {
+      const isLast = idx === pieces.length - 1;
+      const sliceDur = isLast
+        ? Math.max(200, c.endMs - cursorMs)
+        : Math.max(250, Math.round((totalDur * p.length) / totalChars));
+      const pieceEnd = isLast ? c.endMs : Math.min(c.endMs, cursorMs + sliceDur);
+      out.push({ startMs: cursorMs, endMs: Math.max(cursorMs + 200, pieceEnd), text: p });
+      cursorMs = pieceEnd;
+    });
+  }
+
+  return out;
+}
+
+function downloadTextFile(filename, content) {
+  const blob = new Blob(["\uFEFF" + content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function exportCurrentEpisodeSrt() {
+  const ep = getActiveEpisode();
+  if (!ep || ep.clips.length === 0) {
+    showToast("请先载入并播放一集视频后再导出字幕");
+    return;
+  }
+
+  el.btnExportEpisodeSrt.disabled = true;
+  el.btnExportEpisodeSrt.textContent = "正在汇总本集字幕...";
+
+  try {
+    // Ensure every remaining clip has finished ASR + translation & has accurate duration
+    for (let i = 0; i < ep.clips.length; i++) {
+      const clip = ep.clips[i];
+      if (!clip.duration && clip.file) {
+        clip.duration = await probeVideoDuration(clip.file);
+      }
+      if (clip.status === "idle") {
+        await processClip(ep, clip);
+      } else if (clip.promise) {
+        await clip.promise;
+      }
+    }
+
+    const targetLang = el.selTargetLang.value || "zh-CN";
+    const sourceLang = el.selLang.value || "auto";
+
+    // Retry any cue that failed translation before exporting
+    for (const clip of ep.clips) {
+      const failedIndices = [];
+      const retryLines = [];
+      (clip.cues || []).forEach((c, idx) => {
+        if (!hasReadableTargetText(c.tr, c.orig, targetLang)) {
+          failedIndices.push(idx);
+          retryLines.push(c.orig);
+        }
+      });
+      if (retryLines.length > 0) {
+        resetChannelHealth();
+        const retried = await translateLines(retryLines, targetLang, null, sourceLang);
+        failedIndices.forEach((cueIdx, rIdx) => {
+          const val = retried[rIdx] || "";
+          if (hasReadableTargetText(val, clip.cues[cueIdx].orig, targetLang)) {
+            clip.cues[cueIdx].tr = val;
+            clip.cues[cueIdx].trFailed = false;
+          }
+        });
+      }
+    }
+
+    const mergedRawCues = [];
+    let offsetMs = 0;
+    let omittedForeignCount = 0;
+
+    for (const clip of ep.clips) {
+      const clipDurMs = Math.round((clip.duration || 0) * 1000);
+      let maxCueEndMs = 0;
+
+      for (const c of clip.cues || []) {
+        if (c.endMs > maxCueEndMs) maxCueEndMs = c.endMs;
+        // Strictly export target language only
+        if (!c.tr) {
+          if (targetLang.startsWith("zh")) {
+            omittedForeignCount++;
+            continue;
+          }
+        }
+        const outText = (c.tr || (!targetLang.startsWith("zh") ? c.orig : "")).trim();
+        if (!outText) continue;
+
+        mergedRawCues.push({
+          startMs: offsetMs + c.startMs,
+          endMs: offsetMs + Math.max(c.startMs + 300, c.endMs),
+          text: outText
+        });
+      }
+
+      offsetMs += clipDurMs > 0 ? clipDurMs : maxCueEndMs;
+    }
+
+    const finalCues = buildJianyingCues(mergedRawCues, targetLang, el.chkJianying.checked);
+    if (finalCues.length === 0) {
+      showToast("本集暂无可导出的有效译文字幕（可能无人声或翻译通道均超时）", 4200);
+      return;
+    }
+
+    const srtBody = finalCues
+      .map((c, idx) => `${idx + 1}\n${formatSrtTime(c.startMs)} --> ${formatSrtTime(c.endMs)}\n${c.text}\n`)
+      .join("\n");
+
+    const safeName = (ep.name || "episode").replace(/[\\/:*?"<>|]/g, "_");
+    const fileName = `${safeName}_${targetLang}.srt`;
+    downloadTextFile(fileName, srtBody);
+
+    const warnTxt =
+      omittedForeignCount > 0 ? `（已自动过滤 ${omittedForeignCount} 句未翻译原文）` : "";
+    showToast(
+      `已导出「${fileName}」共 ${finalCues.length} 句（总长 ${formatMs(offsetMs)}）${warnTxt}！`,
+      4500
+    );
+  } catch (err) {
+    showToast(`导出失败：${err?.message || err}`, 4000);
+  } finally {
+    el.btnExportEpisodeSrt.disabled = false;
+    updateExportButtonLabel();
+  }
+}
+
+/* ---------------- Drag & Drop + File Inputs ---------------- */
+function bindDragAndDrop() {
+  el.videoWrap.addEventListener("dragover", (e) => {
+    if (state.draggingEpisodeId) {
+      e.preventDefault();
+      e.stopPropagation();
+      const ep = state.episodeFolders.find((x) => x.id === state.draggingEpisodeId);
+      el.playerDropHintText.textContent = ep
+        ? `松开鼠标：按顺序连播「${ep.name}」（共 ${ep.clips.length} 段）`
+        : "松开鼠标：按顺序连播这一集";
+      el.videoWrap.classList.add("player-drop-active");
+    }
+  });
+
+  el.videoWrap.addEventListener("dragleave", () => {
+    if (state.draggingEpisodeId) {
+      el.videoWrap.classList.remove("player-drop-active");
+    }
+  });
+
+  el.videoWrap.addEventListener("drop", (e) => {
+    const epId = state.draggingEpisodeId || (e.dataTransfer && e.dataTransfer.getData("text/x-episode-id"));
+    if (epId) {
+      e.preventDefault();
+      e.stopPropagation();
+      state.draggingEpisodeId = "";
+      el.videoWrap.classList.remove("player-drop-active");
+      const ep = state.episodeFolders.find((x) => x.id === epId);
+      if (ep) loadAndPlayEpisode(ep, 0);
+    }
+  });
+
+  window.addEventListener("dragenter", (e) => {
+    if (state.draggingEpisodeId || state.draggingClipIndex >= 0) return;
+    e.preventDefault();
+    state.dragCounter++;
+    const insidePlayer = Boolean(e.target && el.videoWrap.contains(e.target));
+    el.dropOverlayTitle.textContent = insidePlayer
+      ? "松开鼠标：载入并立即播放"
+      : "松开鼠标：按文件夹结构载入全部分集";
+    el.dropOverlay.classList.add("show");
+  });
+
+  window.addEventListener("dragover", (e) => {
+    if (state.draggingEpisodeId || state.draggingClipIndex >= 0) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  });
+
+  window.addEventListener("dragleave", (e) => {
+    if (state.draggingEpisodeId || state.draggingClipIndex >= 0) return;
+    e.preventDefault();
+    state.dragCounter = Math.max(0, state.dragCounter - 1);
+    if (state.dragCounter === 0) el.dropOverlay.classList.remove("show");
+  });
+
+  window.addEventListener("drop", async (e) => {
+    if (state.draggingEpisodeId || state.draggingClipIndex >= 0) return;
+    e.preventDefault();
+    state.dragCounter = 0;
+    el.dropOverlay.classList.remove("show");
+
+    const droppedOnPlayer = Boolean(e.target && el.videoWrap.contains(e.target));
+    const episodes = await parseDroppedItems(e.dataTransfer);
+
+    let rootHint = "";
+    const firstRel = episodes[0]?.clips[0]?.relPath || "";
+    if (firstRel.includes("/")) {
+      rootHint = firstRel.split("/")[0];
+    }
+    applyLoadedEpisodes(episodes, rootHint, droppedOnPlayer);
+  });
+}
+
+/* ---------------- Event Wiring & Init ---------------- */
+function bindEvents() {
+  el.btnPickFolder.onclick = pickRootFolder;
+  el.btnEmptyFolder.onclick = pickRootFolder;
+  el.btnPickFile.onclick = () => {
+    el.inputFiles.value = "";
+    el.inputFiles.click();
+  };
+  el.btnEmptyFile.onclick = () => {
+    el.inputFiles.value = "";
+    el.inputFiles.click();
+  };
+
+  el.inputRootFolder.addEventListener("change", () => {
+    if (el.inputRootFolder.files && el.inputRootFolder.files.length > 0) {
+      const episodes = parseFileList(el.inputRootFolder.files);
+      const firstRel = el.inputRootFolder.files[0].webkitRelativePath || "";
+      const rootHint = firstRel.includes("/") ? firstRel.split("/")[0] : "";
+      applyLoadedEpisodes(episodes, rootHint, false);
+      el.inputRootFolder.value = "";
+    }
+  });
+
+  el.inputFiles.addEventListener("change", () => {
+    if (el.inputFiles.files && el.inputFiles.files.length > 0) {
+      const episodes = parseFileList(el.inputFiles.files);
+      applyLoadedEpisodes(episodes, "单集片段", true);
+      el.inputFiles.value = "";
+    }
+  });
+
+  el.inputAppendClips.addEventListener("change", () => {
+    if (el.inputAppendClips.files && el.inputAppendClips.files.length > 0) {
+      appendClipsToActiveEpisode(el.inputAppendClips.files);
+      el.inputAppendClips.value = "";
+    }
+  });
+
+  el.selTheme.addEventListener("change", () => applyTheme(el.selTheme.value, true));
+
+  el.selSubMode.addEventListener("change", () => {
+    state.lastSubKey = "";
+    savePrefs();
+    updateSubtitleOverlay();
+  });
+
+  el.rngFontSize.addEventListener("input", () => {
+    applySubtitleVisualPrefs();
+    savePrefs();
+  });
+  el.rngBottom.addEventListener("input", () => {
+    applySubtitleVisualPrefs();
+    savePrefs();
+  });
+  el.btnSolidMask.addEventListener("click", () => {
+    state.solidMask = !state.solidMask;
+    applySubtitleVisualPrefs();
+    savePrefs();
+  });
+
+  el.chkMirror.addEventListener("change", savePrefs);
+  el.chkAutoChain.addEventListener("change", savePrefs);
+  el.chkJianying.addEventListener("change", savePrefs);
+  el.chkSubAutoScroll.addEventListener("change", savePrefs);
+
+  el.selLang.addEventListener("change", () => {
+    savePrefs();
+    const ep = getActiveEpisode();
+    if (ep) startEpisodePipeline(ep, { retranslateOnly: false, forceReset: true });
+  });
+  el.selModel.addEventListener("change", () => {
+    savePrefs();
+    const ep = getActiveEpisode();
+    if (ep) startEpisodePipeline(ep, { retranslateOnly: false, forceReset: true });
+  });
+  el.selTargetLang.addEventListener("change", () => {
+    savePrefs();
+    updateExportButtonLabel();
+    const ep = getActiveEpisode();
+    if (ep) {
+      const canRetranslateOnly = ep.clips.every(
+        (c) => c.status === "done" && Array.isArray(c.cues)
+      );
+      startEpisodePipeline(ep, { retranslateOnly: canRetranslateOnly, forceReset: true });
+    }
+  });
+
+  el.btnPreloadModel.addEventListener("click", preloadModel);
+
+  el.btnRetranslate.addEventListener("click", () => {
+    const ep = getActiveEpisode();
+    if (!ep) {
+      showToast("请先载入并播放一集视频");
+      return;
+    }
+    showToast(`正在强制重译「${ep.name}」...`);
+    startEpisodePipeline(ep, { retranslateOnly: false, forceReset: true });
+  });
+
+  el.btnToggleSubRail.addEventListener("click", () => {
+    el.subRail.classList.toggle("hidden");
+    el.btnToggleSubRail.textContent = el.subRail.classList.contains("hidden") ? "显示字幕栏" : "隐藏字幕栏";
+  });
+
+  el.btnSubRailScope.addEventListener("click", () => {
+    state.subRailScope = state.subRailScope === "episode" ? "clip" : "episode";
+    el.btnSubRailScope.textContent = state.subRailScope === "episode" ? "范围：本集全部" : "范围：仅当前段";
+    savePrefs();
+    renderSubRail();
+  });
+
+  el.btnToggleSidebar.addEventListener("click", () => {
+    el.sidebar.classList.toggle("hidden");
+    el.btnToggleSidebar.textContent = el.sidebar.classList.contains("hidden") ? "显示侧边栏" : "隐藏侧边栏";
+  });
+
+  document.querySelectorAll(".speed-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rate = parseFloat(btn.dataset.rate) || 1;
+      el.player.playbackRate = rate;
+      document.querySelectorAll(".speed-btn").forEach((b) => b.classList.toggle("btn-active", b === btn));
+    });
+  });
+
+  el.epFilterRow.querySelectorAll("[data-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.epFilter = btn.dataset.filter || "all";
+      el.epFilterRow
+        .querySelectorAll("[data-filter]")
+        .forEach((b) => b.classList.toggle("btn-active", b === btn));
+      renderEpisodeFolders();
+    });
+  });
+
+  el.btnApproveEp.addEventListener("click", () => {
+    const ep = getActiveEpisode();
+    if (!ep) return;
+    ep.status = "approved";
+    renderEpisodeFolders();
+    persistReview();
+    const curIdx = state.episodeFolders.findIndex((x) => x.id === ep.id);
+    if (curIdx >= 0 && curIdx + 1 < state.episodeFolders.length) {
+      loadAndPlayEpisode(state.episodeFolders[curIdx + 1], 0);
+    } else {
+      showToast(`「${ep.name}」已标记通过！全部剧集已到达最后一集`);
+    }
+  });
+
+  el.btnNeedsFixEp.addEventListener("click", () => {
+    const ep = getActiveEpisode();
+    if (!ep) return;
+    ep.status = "needsfix";
+    renderEpisodeFolders();
+    persistReview();
+    showToast(`「${ep.name}」已标记需修改`);
+  });
+
+  el.btnResetEp.addEventListener("click", () => {
+    const ep = getActiveEpisode();
+    if (!ep) return;
+    ep.status = "unreviewed";
+    renderEpisodeFolders();
+    persistReview();
+  });
+
+  el.tabModeNote.addEventListener("click", () => setReviewMode("note", true));
+  el.tabModeRedo.addEventListener("click", () => setReviewMode("redo", true));
+  el.btnQuickMark.addEventListener("click", enterQuickMark);
+  el.btnQuickRedo.addEventListener("click", enterQuickRedo);
+
+  el.btnNotesScope.addEventListener("click", () => {
+    state.notesOnlyCurrent = !state.notesOnlyCurrent;
+    el.btnNotesScope.textContent = `仅看本集: ${state.notesOnlyCurrent ? "开" : "关"}`;
+    el.btnNotesScope.classList.toggle("btn-active", state.notesOnlyCurrent);
+    renderNotes();
+  });
+
+  el.btnRedoScope.addEventListener("click", () => {
+    state.redosOnlyCurrent = !state.redosOnlyCurrent;
+    el.btnRedoScope.textContent = `仅看本集: ${state.redosOnlyCurrent ? "开" : "关"}`;
+    el.btnRedoScope.classList.toggle("btn-active", state.redosOnlyCurrent);
+    renderRedos();
+  });
+
+  el.btnMinus1s.addEventListener("click", () => {
+    state.capturedMs = Math.max(0, state.capturedMs - 1000);
+    el.composerTime.textContent = formatMs(state.capturedMs);
+  });
+  el.btnPlus1s.addEventListener("click", () => {
+    state.capturedMs += 1000;
+    el.composerTime.textContent = formatMs(state.capturedMs);
+  });
+  el.btnQuoteSub.addEventListener("click", () => {
+    const subTxt = (el.subZh.textContent || el.subOrig.textContent || "").trim();
+    if (!subTxt) {
+      showToast("当前画面暂无字幕可引用");
+      return;
+    }
+    const prefix = el.noteInput.value.trim();
+    el.noteInput.value = prefix ? `${prefix}「${subTxt}」` : `字幕「${subTxt}」`;
+    el.noteInput.focus();
+  });
+
+  el.btnSaveNote.addEventListener("click", saveCurrentNote);
+  el.noteInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      saveCurrentNote();
+    }
+  });
+  el.btnCopyReview.addEventListener("click", copyReviewSummary);
+
+  el.chkRedoFullClip.addEventListener("change", () => {
+    el.redoRangeRow.style.opacity = el.chkRedoFullClip.checked ? "0.4" : "1";
+  });
+  el.btnSetRedoStart.addEventListener("click", () => {
+    state.redoStartMs = Math.floor((el.player.currentTime || 0) * 1000);
+    el.redoStartPill.textContent = formatMs(state.redoStartMs);
+  });
+  el.btnSetRedoEnd.addEventListener("click", () => {
+    state.redoEndMs = Math.floor((el.player.currentTime || 0) * 1000);
+    el.redoEndPill.textContent = formatMs(state.redoEndMs);
+  });
+  el.btnSaveRedo.addEventListener("click", saveCurrentRedo);
+  el.redoInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      saveCurrentRedo();
+    }
+  });
+  el.btnCopyRedos.addEventListener("click", copyRedoSummary);
+
+  el.btnExportEpisodeSrt.addEventListener("click", exportCurrentEpisodeSrt);
+
+  el.player.addEventListener("timeupdate", () => {
+    updateSubtitleOverlay();
+    updateTimelineStrip();
+  });
+  el.player.addEventListener("seeked", () => {
+    updateSubtitleOverlay();
+    updateTimelineStrip();
+  });
+  el.player.addEventListener("ended", () => {
+    if (!el.chkAutoChain.checked) return;
+    const ep = getActiveEpisode();
+    if (!ep) return;
+    const nextIdx = state.activeClipIndex + 1;
+    if (nextIdx < ep.clips.length) {
+      playClipAtIndex(nextIdx, 0);
+      if (ep.clips[nextIdx].status === "idle" && !state.pipelineRunning) {
+        startEpisodePipeline(ep);
+      }
+    } else {
+      showToast(`「${ep.name}」全部 ${ep.clips.length} 个片段已播放完毕！`);
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (e.key === " ") {
+      if (el.player.src) {
+        e.preventDefault();
+        if (el.player.paused) el.player.play().catch(() => {});
+        else el.player.pause();
+      }
+    } else if (e.key === "ArrowLeft" && el.player.src) {
+      e.preventDefault();
+      el.player.currentTime = Math.max(0, (el.player.currentTime || 0) - 3);
+    } else if (e.key === "ArrowRight" && el.player.src) {
+      e.preventDefault();
+      el.player.currentTime = Math.min(el.player.duration || 99999, (el.player.currentTime || 0) + 3);
+    } else if (e.key === "m" || e.key === "M") {
+      e.preventDefault();
+      enterQuickMark();
+    } else if (e.key === "r" || e.key === "R") {
+      e.preventDefault();
+      enterQuickRedo();
+    } else if (e.key === "b" || e.key === "B") {
+      e.preventDefault();
+      setReviewMode(state.reviewMode === "note" ? "redo" : "note", true);
+    }
+  });
+}
+
+function tickLoop() {
+  if (!el.player.paused && !el.player.ended) {
+    updateSubtitleOverlay();
+    updateTimelineStrip();
+  }
+  requestAnimationFrame(tickLoop);
+}
+
+function init() {
+  loadPrefs();
+  applyTheme(state.theme, false);
+  setReviewMode(state.reviewMode, false);
+  el.btnSubRailScope.textContent = state.subRailScope === "episode" ? "范围：本集全部" : "范围：仅当前段";
+  applySubtitleVisualPrefs();
+  updateExportButtonLabel();
+  renderTagChips();
+  renderRedoTagChips();
+  renderEpisodeFolders();
+  renderNotes();
+  renderRedos();
+  bindDragAndDrop();
+  bindEvents();
+  requestAnimationFrame(tickLoop);
+}
+
+init();
