@@ -1,0 +1,5 @@
+preview-server.js
+*.zip
+README_*.md
+.DS_Store
+Thumbs.db
