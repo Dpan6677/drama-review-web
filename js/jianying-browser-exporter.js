@@ -150,6 +150,57 @@ async function copyBlobIfNeeded(dirHandle, fileName, fileObj) {
   await writable.close();
 }
 
+export async function isDraftLockedInHandle(rootHandle, draftName) {
+  if (!rootHandle) return false;
+  const baseSafe = makeSafeName(draftName || "短剧审片草稿");
+  const draftDir = await getDirSafe(rootHandle, baseSafe);
+  if (!draftDir) return false;
+  return Boolean(await getFileSafe(draftDir, ".locked"));
+}
+
+export async function waitForDraftUnlock(
+  rootHandle,
+  draftName,
+  { pollMs = 1000, onTick, signal } = {}
+) {
+  const start = Date.now();
+  while (true) {
+    if (signal?.aborted) {
+      throw new DOMException("已取消等待", "AbortError");
+    }
+    const locked = await isDraftLockedInHandle(rootHandle, draftName);
+    if (!locked) {
+      await new Promise((r) => setTimeout(r, 500));
+      if (signal?.aborted) {
+        throw new DOMException("已取消等待", "AbortError");
+      }
+      return true;
+    }
+    if (typeof onTick === "function") {
+      const elapsedSec = Math.floor((Date.now() - start) / 1000);
+      onTick(elapsedSec);
+    }
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, pollMs);
+      function onAbort() {
+        clearTimeout(timer);
+        reject(new DOMException("已取消等待", "AbortError"));
+      }
+      if (signal) {
+        if (signal.aborted) {
+          clearTimeout(timer);
+          reject(new DOMException("已取消等待", "AbortError"));
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+    });
+  }
+}
+
 export async function listJianyingDraftsFromHandle(rootHandle) {
   if (!rootHandle) return { drafts: [], detectedRootPath: "" };
   const drafts = [];

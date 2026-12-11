@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=2" />
+  <link rel="stylesheet" href="./styles.css?v=3" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -364,6 +364,7 @@
       <div id="jyResultBox" style="margin-top:10px; font-size:12px; color:var(--accent-text); line-height:1.55;"></div>
       <div style="display:flex; justify-content:flex-end; align-items:center; gap:8px; margin-top:14px;">
         <button class="btn btn-sm" type="button" id="btnCloseJyModal">关闭</button>
+        <button class="btn btn-amber btn-sm" type="button" id="btnCancelJyWait" style="display:none;">取消等待</button>
         <button class="btn btn-green btn-sm" type="button" id="btnStartJyExport">开始导入剪映</button>
       </div>
     </div>
@@ -371,6 +372,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=2"></script>
+  <script type="module" src="./js/app.js?v=3"></script>
 </body>
 </html>

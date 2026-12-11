@@ -14,7 +14,9 @@ import {
   ensureReadWritePermission,
   listJianyingDraftsFromHandle,
   probeVideoMetaInBrowser,
-  exportToJianyingFromBrowser
+  exportToJianyingFromBrowser,
+  isDraftLockedInHandle,
+  waitForDraftUnlock
 } from "./jianying-browser-exporter.js";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
@@ -156,6 +158,7 @@ const el = {
   selJyScope: $("selJyScope"),
   jyResultBox: $("jyResultBox"),
   btnCloseJyModal: $("btnCloseJyModal"),
+  btnCancelJyWait: $("btnCancelJyWait"),
   btnStartJyExport: $("btnStartJyExport"),
 
   toast: $("toast")
@@ -202,7 +205,8 @@ const state = {
   workerDownloadHint: "",
 
   jyRootHandle: null,
-  jyExistingDrafts: []
+  jyExistingDrafts: [],
+  jyWaitAbort: null
 };
 
 /* ---------------- Helpers ---------------- */
@@ -1963,9 +1967,9 @@ function updateJyModeHint() {
     el.jyModeHint.style.color = "var(--muted)";
     el.jyModeHint.textContent = "提示：请先点上方「📁 授权剪映草稿目录」，选一次剪映的 JianyingPro Drafts 文件夹。";
   } else if (matched) {
-    el.jyModeHint.style.color = matched.isLocked ? "var(--red-text)" : "var(--accent-text)";
+    el.jyModeHint.style.color = matched.isLocked ? "var(--amber-text)" : "var(--accent-text)";
     el.jyModeHint.textContent = matched.isLocked
-      ? `⚠️ 剪映正在打开「${matched.name}」，请先在剪映返回首页或关闭剪映后再点导入。`
+      ? `⏳ 检测到剪映正在打开「${matched.name}」：点「开始导入剪映」后会原地自动等待，你切去剪映点一下左上角「首页」即可在 1 秒内自动完成追加！`
       : `✓ 已检测到同名剧集草稿「${matched.name}」（当前已有 ${matched.timelineCount} 条时间线），本次导入将自动在里面新增时间线，不覆盖旧剧集！`;
   } else {
     el.jyModeHint.style.color = "var(--amber-text)";
@@ -2150,6 +2154,24 @@ async function startJianyingExport() {
       });
     }
 
+    if (await isDraftLockedInHandle(state.jyRootHandle, draftName)) {
+      state.jyWaitAbort = new AbortController();
+      el.btnCancelJyWait.style.display = "inline-block";
+      el.btnStartJyExport.textContent = "等待剪映解锁中...";
+      await waitForDraftUnlock(state.jyRootHandle, draftName, {
+        pollMs: 1000,
+        signal: state.jyWaitAbort.signal,
+        onTick: (sec) => {
+          el.jyResultBox.style.color = "var(--amber-text)";
+          el.jyResultBox.innerHTML = `⏳ 检测到剪映正在打开草稿「<b>${escapeHtml(draftName)}</b>」（已等待 ${sec} 秒）…<br />请切到剪映点左上角<b>「首页」</b>退回草稿箱，网页检测到解锁后 1 秒内会自动完成追加！`;
+        }
+      });
+      el.btnCancelJyWait.style.display = "none";
+      state.jyWaitAbort = null;
+      el.jyResultBox.style.color = "var(--accent-text)";
+      el.btnStartJyExport.textContent = "正在生成剪映草稿...";
+    }
+
     const res = await exportToJianyingFromBrowser({
       rootHandle: state.jyRootHandle,
       rootPathText,
@@ -2179,10 +2201,19 @@ async function startJianyingExport() {
       4500
     );
   } catch (err) {
-    el.jyResultBox.style.color = "var(--red-text)";
-    el.jyResultBox.textContent = `导入失败：${err?.message || err}`;
-    showToast(`导入剪映失败：${err?.message || err}`, 4200);
+    if (err && err.name === "AbortError") {
+      el.jyResultBox.style.color = "var(--muted)";
+      el.jyResultBox.textContent = "已取消等待导入。";
+    } else {
+      el.jyResultBox.style.color = "var(--red-text)";
+      el.jyResultBox.textContent = `导入失败：${err?.message || err}`;
+      showToast(`导入剪映失败：${err?.message || err}`, 4200);
+    }
   } finally {
+    if (state.jyWaitAbort) {
+      state.jyWaitAbort = null;
+    }
+    el.btnCancelJyWait.style.display = "none";
     el.btnStartJyExport.disabled = false;
     el.btnStartJyExport.textContent = "开始导入剪映";
   }
@@ -2496,9 +2527,18 @@ function bindEvents() {
 
   el.btnExportEpisodeSrt.addEventListener("click", exportCurrentEpisodeSrt);
   el.btnExportJianying.addEventListener("click", openJianyingModal);
-  el.btnCloseJyModal.addEventListener("click", () => el.jianyingModal.classList.remove("show"));
+  el.btnCloseJyModal.addEventListener("click", () => {
+    if (state.jyWaitAbort) state.jyWaitAbort.abort();
+    el.jianyingModal.classList.remove("show");
+  });
+  el.btnCancelJyWait.addEventListener("click", () => {
+    if (state.jyWaitAbort) state.jyWaitAbort.abort();
+  });
   el.jianyingModal.addEventListener("click", (e) => {
-    if (e.target === el.jianyingModal) el.jianyingModal.classList.remove("show");
+    if (e.target === el.jianyingModal) {
+      if (state.jyWaitAbort) state.jyWaitAbort.abort();
+      el.jianyingModal.classList.remove("show");
+    }
   });
   el.btnPickJyDir.addEventListener("click", pickJianyingDirectory);
   el.btnRefreshJyDrafts.addEventListener("click", refreshJianyingDrafts);
