@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=7" />
+  <link rel="stylesheet" href="./styles.css?v=8" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -111,6 +111,7 @@
         <option value="cocoa">🌙 暖夜可可</option>
       </select>
       <button class="btn btn-sm" id="btnToggleSubRail">隐藏字幕栏</button>
+      <button class="btn btn-sm" id="btnRetranslateClip" title="仅重新识别并翻译当前播放的这一片段（不影响本集其他片段）">重译当前段</button>
       <button class="btn btn-sm" id="btnRetranslate">重译本集</button>
       <button class="btn btn-sm" id="btnToggleSidebar">隐藏侧边栏</button>
     </div>
@@ -410,6 +411,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=7"></script>
+  <script type="module" src="./js/app.js?v=8"></script>
 </body>
 </html>

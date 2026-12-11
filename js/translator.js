@@ -95,6 +95,22 @@ function saveCache() {
   }
 }
 
+export function clearCachedLines(lines, targetLang) {
+  const tl = targetLang || "zh-CN";
+  const cache = loadCache();
+  let removed = false;
+  for (const line of lines || []) {
+    const trimmed = String(line || "").trim();
+    if (!trimmed) continue;
+    const key = `${tl}::${trimmed}`;
+    if (Object.prototype.hasOwnProperty.call(cache, key)) {
+      delete cache[key];
+      removed = true;
+    }
+  }
+  if (removed) saveCache();
+}
+
 /**
  * Lightweight Unicode script detector to avoid unnecessary translation calls.
  * @param {string} text

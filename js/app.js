@@ -1,5 +1,5 @@
 import { extractAudio16kMono } from "./audio-extractor.js";
-import { translateLines, getLastTranslateStats, resetChannelHealth } from "./translator.js";
+import { translateLines, getLastTranslateStats, resetChannelHealth, clearCachedLines } from "./translator.js";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -81,6 +81,7 @@ const el = {
 
   selTheme: $("selTheme"),
   btnToggleSubRail: $("btnToggleSubRail"),
+  btnRetranslateClip: $("btnRetranslateClip"),
   btnRetranslate: $("btnRetranslate"),
   btnToggleSidebar: $("btnToggleSidebar"),
 
@@ -597,7 +598,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=7", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=8", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -940,6 +941,42 @@ function updateEpisodeProgressLabel(ep) {
     el.subPendingBadge.style.display = "none";
   } else {
     el.transProgress.textContent = `按顺序识别翻译中：已完成 ${doneCnt}/${ep.clips.length} 段`;
+  }
+}
+
+async function retranslateSingleClip(ep, clip) {
+  if (!ep || !clip) {
+    showToast("请先播放一个视频片段");
+    return;
+  }
+  if (clip.status === "working" || clip.promise) {
+    showToast("该片段正在识别翻译中，请稍候");
+    return;
+  }
+
+  const targetLang = el.selTargetLang.value || "zh-CN";
+  clearCachedLines((clip.cues || []).map((c) => c.orig), targetLang);
+  resetChannelHealth();
+
+  clip.cues = [];
+  clip.status = "idle";
+  clip.error = "";
+  clip.lastChannel = "";
+  if (getActiveClip() === clip) {
+    state.lastSubKey = "";
+    updateSubtitleOverlay();
+  }
+  renderClipStrip();
+  renderEpisodeFolders();
+  renderSubRail();
+
+  showToast(`↻ 正在重新识别并翻译片段「${clip.name}」...`);
+  await processClip(ep, clip, { retranslateOnly: false });
+
+  if (clip.status === "done") {
+    showToast(`✓ 片段「${clip.name}」重译完成（共 ${(clip.cues || []).length} 句）`, 3200);
+  } else if (clip.status === "error") {
+    showToast(`⚠ 片段「${clip.name}」重译失败：${clip.error || "请检查网络"}`, 4000);
   }
 }
 
@@ -1665,7 +1702,13 @@ function renderSubRail() {
         : "待识别";
     grp.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${
       clipIdx + 1
-    }. ${escapeHtml(clip.name)}</span><span>${stTxt}</span>`;
+    }. ${escapeHtml(clip.name)}</span><span style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0;"><span>${stTxt}</span><button type="button" class="sub-rail-retry" title="仅重新识别并翻译这一段"${
+      clip.status === "working" ? " disabled" : ""
+    }>↻ 重译</button></span>`;
+    grp.querySelector(".sub-rail-retry").addEventListener("click", (e) => {
+      e.stopPropagation();
+      retranslateSingleClip(ep, clip);
+    });
     frag.appendChild(grp);
 
     if (cues.length === 0) {
@@ -1883,9 +1926,14 @@ function renderClipStrip() {
 
     const pill = document.createElement("div");
     pill.className =
-      "clip-pill" + (idx === state.activeClipIndex ? " active" : "") + (clipRedoCnt > 0 ? " has-redo" : "");
+      "clip-pill" +
+      (idx === state.activeClipIndex ? " active" : "") +
+      (clipRedoCnt > 0 ? " has-redo" : "") +
+      (c.status === "error" ? " is-error" : "");
     pill.draggable = true;
-    pill.title = "点击播放该段；可拖动前后调整顺序，或点 ◀ / ▶ / ✕ 管理版本";
+    pill.title = c.error
+      ? `识别/翻译异常：${c.error}（可点 ↻ 重新翻译该段）`
+      : "点击播放该段；可拖动前后调整顺序，或点 ↻ / ◀ / ▶ / ✕ 管理";
 
     const statusIcon =
       c.status === "done" ? "✓" : c.status === "working" ? "⚡" : c.status === "error" ? "⚠" : "";
@@ -1897,6 +1945,9 @@ function renderClipStrip() {
       <span class="clip-state">${statusIcon}</span>
       ${clipRedoCnt > 0 ? `<span class="clip-redo-pill" title="该段有 ${clipRedoCnt} 条待重做标记">🔁${clipRedoCnt}</span>` : ""}
       <span class="clip-ops">
+        <button type="button" class="clip-op-btn retry${c.status === "error" ? " is-error" : ""}" title="仅重新识别并翻译这一段"${
+      c.status === "working" ? " disabled" : ""
+    }>↻</button>
         <button type="button" class="clip-op-btn prev" title="前移一段" ${idx === 0 ? "disabled" : ""}>◀</button>
         <button type="button" class="clip-op-btn next" title="后移一段" ${idx === ep.clips.length - 1 ? "disabled" : ""}>▶</button>
         <button type="button" class="clip-op-btn del" title="从本集移除该片段（例如删去多余的重跑版本）">✕</button>
@@ -1909,6 +1960,10 @@ function renderClipStrip() {
       if (c.status === "idle" && !state.pipelineRunning) {
         startEpisodePipeline(ep);
       }
+    });
+    pill.querySelector(".retry").addEventListener("click", (e) => {
+      e.stopPropagation();
+      retranslateSingleClip(ep, c);
     });
     pill.querySelector(".prev").addEventListener("click", (e) => {
       e.stopPropagation();
@@ -3244,6 +3299,10 @@ function bindEvents() {
   });
 
   el.btnPreloadModel.addEventListener("click", preloadModel);
+
+  el.btnRetranslateClip.addEventListener("click", () => {
+    retranslateSingleClip(getActiveEpisode(), getActiveClip());
+  });
 
   el.btnRetranslate.addEventListener("click", () => {
     const ep = getActiveEpisode();
