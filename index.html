@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=9" />
+  <link rel="stylesheet" href="./styles.css?v=10" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -199,6 +199,13 @@
           <div class="ctrl-group">
             <span class="ctrl-label">位置</span>
             <input type="range" id="rngBottom" min="3" max="38" value="10" title="向上拖动可用黑底盖住视频原有硬字幕" />
+          </div>
+
+          <div class="ctrl-group" title="微调字幕出现时机：正数(+)延后出现，负数(-)提前出现；点中间数值可归零（导出字幕和导入剪映会同步应用）">
+            <span class="ctrl-label">延时</span>
+            <button class="btn btn-xs" type="button" id="btnSubOffsetMinus" title="提前 0.1 秒">-0.1s</button>
+            <button class="btn btn-xs sync-offset-pill" type="button" id="btnSubOffsetReset" title="点击归零 (0.0s)">0.0s</button>
+            <button class="btn btn-xs" type="button" id="btnSubOffsetPlus" title="延后 0.1 秒">+0.1s</button>
           </div>
 
           <button class="btn btn-sm" id="btnSolidMask" title="纯黑不透明底框，可直接遮挡原视频底部外语硬字幕">纯黑遮挡底</button>
@@ -411,6 +418,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=9"></script>
+  <script type="module" src="./js/app.js?v=10"></script>
 </body>
 </html>

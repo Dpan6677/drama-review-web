@@ -448,6 +448,12 @@ video {
   font-size: 12px; font-weight: 600; color: var(--accent-text); display: flex; align-items: center; gap: 6px;
 }
 input[type="range"] { accent-color: var(--accent); width: 66px; cursor: pointer; }
+.sync-offset-pill {
+  min-width: 48px;
+  font-family: Consolas, "Microsoft YaHei UI", monospace;
+  text-align: center;
+  justify-content: center;
+}
 
 /* Sidebar */
 .sidebar {

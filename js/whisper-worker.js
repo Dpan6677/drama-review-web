@@ -1,4 +1,5 @@
 import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1";
+import { alignCuesToAudioOnset } from "./audio-aligner.js";
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
@@ -389,6 +390,10 @@ async function runTranscribe({ model, mirror, audio, language, hintLanguage, dur
         detectedLanguage = "en";
       }
     }
+  }
+
+  if (cues.length > 0 && audio && audio.length > 0) {
+    cues = alignCuesToAudioOnset(cues, audio, 16000);
   }
 
   return { cues, detectedLanguage };

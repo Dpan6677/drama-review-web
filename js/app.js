@@ -110,6 +110,9 @@ const el = {
   transProgress: $("transProgress"),
   rngFontSize: $("rngFontSize"),
   rngBottom: $("rngBottom"),
+  btnSubOffsetMinus: $("btnSubOffsetMinus"),
+  btnSubOffsetReset: $("btnSubOffsetReset"),
+  btnSubOffsetPlus: $("btnSubOffsetPlus"),
   btnSolidMask: $("btnSolidMask"),
   chkAutoChain: $("chkAutoChain"),
   chkJianying: $("chkJianying"),
@@ -218,6 +221,7 @@ const state = {
   wasPlayingBeforeRedo: false,
 
   solidMask: false,
+  subOffsetMs: 0,
   subRailScope: "episode", // "episode" | "clip"
   lastActiveRailKey: "",
   lastSubKey: "",
@@ -342,6 +346,9 @@ function loadPrefs() {
     if (p.fontSize) el.rngFontSize.value = String(p.fontSize);
     if (p.bottomPct) el.rngBottom.value = String(p.bottomPct);
     if (typeof p.solidMask === "boolean") state.solidMask = p.solidMask;
+    if (typeof p.subOffsetMs === "number" && Number.isFinite(p.subOffsetMs)) {
+      state.subOffsetMs = Math.max(-3000, Math.min(3000, Math.round(p.subOffsetMs)));
+    }
   } catch {
     // Ignore parse error
   }
@@ -366,7 +373,8 @@ function savePrefs() {
         subRailScope: state.subRailScope,
         fontSize: Number(el.rngFontSize.value),
         bottomPct: Number(el.rngBottom.value),
-        solidMask: state.solidMask
+        solidMask: state.solidMask,
+        subOffsetMs: state.subOffsetMs || 0
       })
     );
   } catch {
@@ -574,6 +582,45 @@ function applySubtitleVisualPrefs() {
   el.btnSolidMask.classList.toggle("btn-active", state.solidMask);
 }
 
+function getEffectiveCueRange(cue, maxDurMs = Infinity) {
+  const offset = state.subOffsetMs || 0;
+  const rawStart = (cue.startMs || 0) + offset;
+  const rawEnd = Math.max((cue.startMs || 0) + 300, cue.endMs || 0) + offset;
+  let startMs = Math.max(0, Math.round(rawStart));
+  let endMs = Math.max(startMs + 250, Math.round(rawEnd));
+  if (Number.isFinite(maxDurMs) && maxDurMs > 0) {
+    startMs = Math.min(startMs, Math.max(0, maxDurMs - 250));
+    endMs = Math.min(endMs, maxDurMs);
+    if (endMs < startMs + 200 && maxDurMs >= startMs + 200) {
+      endMs = startMs + 200;
+    }
+  }
+  return { startMs, endMs };
+}
+
+function renderSubOffsetUi() {
+  if (!el.btnSubOffsetReset) return;
+  const sec = (state.subOffsetMs || 0) / 1000;
+  const prefix = sec > 0 ? "+" : "";
+  el.btnSubOffsetReset.textContent = `${prefix}${sec.toFixed(1)}s`;
+  el.btnSubOffsetReset.classList.toggle("btn-active", (state.subOffsetMs || 0) !== 0);
+}
+
+function setSubOffsetMs(nextMs, announce = true) {
+  const clamped = Math.max(-3000, Math.min(3000, Math.round(nextMs)));
+  state.subOffsetMs = clamped;
+  renderSubOffsetUi();
+  savePrefs();
+  state.lastSubKey = "";
+  updateSubtitleOverlay();
+  renderSubRail();
+  if (announce) {
+    const sec = clamped / 1000;
+    const label = sec === 0 ? "已归零 (0.0s)" : `${sec > 0 ? "+" : ""}${sec.toFixed(1)}s（${sec > 0 ? "延后" : "提前"}）`;
+    showToast(`字幕延时调整为 ${label}（导字幕与剪映将同步生效）`, 2200);
+  }
+}
+
 /* ---------------- Whisper Web Worker ---------------- */
 function setAiStatus(text, pct = null) {
   el.aiStatusPill.textContent = text;
@@ -598,7 +645,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=9", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=10", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1635,11 +1682,14 @@ function updateSubtitleOverlay() {
   }
 
   const ms = Math.floor((el.player.currentTime || 0) * 1000);
-  const active = (clip.cues || []).find((c) => ms >= c.startMs && ms <= c.endMs);
+  const active = (clip.cues || []).find((c) => {
+    const r = getEffectiveCueRange(c);
+    return ms >= r.startMs && ms <= r.endMs;
+  });
 
   if (active) {
     el.subPendingBadge.style.display = "none";
-    const key = `${clip.id}|${active.startMs}|${mode}|${active.tr}|${active.orig}`;
+    const key = `${clip.id}|${active.startMs}|${state.subOffsetMs}|${mode}|${active.tr}|${active.orig}`;
     if (state.lastSubKey !== key) {
       state.lastSubKey = key;
       const trText =
@@ -1738,9 +1788,10 @@ function renderSubRail() {
       item.className = "sub-rail-item";
       item.id = `sri_${clipIdx}_${cIdx}`;
 
-      const segTime = formatMs(c.startMs);
+      const eff = getEffectiveCueRange(c);
+      const segTime = formatMs(eff.startMs);
       const totalTime =
-        clipIdx > 0 || ep.clips.length > 1 ? ` · 整集 ${formatMs(clipOffsetMs + c.startMs)}` : "";
+        clipIdx > 0 || ep.clips.length > 1 ? ` · 整集 ${formatMs(clipOffsetMs + eff.startMs)}` : "";
       const trTxt = c.tr || c.orig || "";
       const origHtml =
         c.orig && trTxt && c.orig !== trTxt ? `<div class="sub-rail-orig">${escapeHtml(c.orig)}</div>` : "";
@@ -1753,7 +1804,7 @@ function renderSubRail() {
         ${origHtml}
       `;
       item.onclick = () => {
-        const seekSec = Math.max(0, (c.startMs || 0) / 1000);
+        const seekSec = Math.max(0, (eff.startMs || 0) / 1000);
         if (clipIdx === state.activeClipIndex) {
           el.player.currentTime = seekSec;
           el.player.play().catch(() => {});
@@ -1779,7 +1830,8 @@ function syncSubRailActiveHighlight(ms) {
   const cues = clip.cues || [];
   let matchIdx = -1;
   for (let i = 0; i < cues.length; i++) {
-    if (ms >= cues[i].startMs && ms <= cues[i].endMs) {
+    const eff = getEffectiveCueRange(cues[i]);
+    if (ms >= eff.startMs && ms <= eff.endMs) {
       matchIdx = i;
       break;
     }
@@ -2651,10 +2703,12 @@ async function prepareEpisodeCuesForExport(ep, { includeVideoDimensions = false 
 
   for (const clip of ep.clips) {
     const clipDurMs = Math.round((clip.duration || 0) * 1000);
+    const effectiveClipLimitMs = clipDurMs > 0 ? clipDurMs : Infinity;
     let maxCueEndMs = 0;
 
     for (const c of clip.cues || []) {
-      if (c.endMs > maxCueEndMs) maxCueEndMs = c.endMs;
+      const eff = getEffectiveCueRange(c, effectiveClipLimitMs);
+      if (eff.endMs > maxCueEndMs) maxCueEndMs = eff.endMs;
       if (!c.tr && targetLang.startsWith("zh")) {
         omittedForeignCount++;
         continue;
@@ -2663,8 +2717,8 @@ async function prepareEpisodeCuesForExport(ep, { includeVideoDimensions = false 
       if (!outText) continue;
 
       mergedRawCues.push({
-        startMs: offsetMs + c.startMs,
-        endMs: offsetMs + Math.max(c.startMs + 300, c.endMs),
+        startMs: offsetMs + eff.startMs,
+        endMs: offsetMs + Math.max(eff.startMs + 300, eff.endMs),
         text: outText
       });
     }
@@ -3279,6 +3333,16 @@ function bindEvents() {
     savePrefs();
   });
 
+  if (el.btnSubOffsetMinus) {
+    el.btnSubOffsetMinus.addEventListener("click", () => setSubOffsetMs((state.subOffsetMs || 0) - 100));
+  }
+  if (el.btnSubOffsetPlus) {
+    el.btnSubOffsetPlus.addEventListener("click", () => setSubOffsetMs((state.subOffsetMs || 0) + 100));
+  }
+  if (el.btnSubOffsetReset) {
+    el.btnSubOffsetReset.addEventListener("click", () => setSubOffsetMs(0));
+  }
+
   el.chkMirror.addEventListener("change", savePrefs);
   el.chkAutoChain.addEventListener("change", savePrefs);
   el.chkJianying.addEventListener("change", savePrefs);
@@ -3532,6 +3596,7 @@ function bindEvents() {
     }
   });
 
+  el.player.addEventListener("playing", updateSubtitleOverlay);
   el.player.addEventListener("timeupdate", () => {
     updateSubtitleOverlay();
     updateTimelineStrip();
@@ -3662,6 +3727,7 @@ function init() {
   setReviewMode(state.reviewMode, false);
   el.btnSubRailScope.textContent = state.subRailScope === "episode" ? "范围：本集全部" : "范围：仅当前段";
   applySubtitleVisualPrefs();
+  renderSubOffsetUi();
   updateExportButtonLabel();
   renderTagChips();
   renderRedoTagChips();
