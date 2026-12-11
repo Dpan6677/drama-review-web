@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=8" />
+  <link rel="stylesheet" href="./styles.css?v=9" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -31,7 +31,7 @@
 
       <div class="ctrl-group">
         <span class="ctrl-label">语音:</span>
-        <select id="selLang">
+        <select id="selLang" title="审西语/英语等外语剧时，直接选择对应语言（如 西班牙语 ES）可大幅提升准确率并避免自动模式漂移成英文">
           <option value="auto" selected>自动识别 (多语种)</option>
           <option value="en">英语 (EN)</option>
           <option value="es">西班牙语 (ES)</option>
@@ -76,8 +76,8 @@
       <div class="ctrl-group">
         <span class="ctrl-label">模型:</span>
         <select id="selModel" title="首次使用会从镜像站缓存到当前浏览器，后续秒开">
-          <option value="onnx-community/whisper-tiny" selected>Whisper Tiny (~40MB 极速推荐)</option>
-          <option value="onnx-community/whisper-base">Whisper Base (~80MB 均衡)</option>
+          <option value="onnx-community/whisper-tiny">Whisper Tiny (~40MB 极速)</option>
+          <option value="onnx-community/whisper-base" selected>Whisper Base (~80MB 西语/多语推荐)</option>
           <option value="onnx-community/whisper-small">Whisper Small (~240MB 高精)</option>
         </select>
       </div>
@@ -411,6 +411,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=8"></script>
+  <script type="module" src="./js/app.js?v=9"></script>
 </body>
 </html>

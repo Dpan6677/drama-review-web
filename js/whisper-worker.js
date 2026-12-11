@@ -11,6 +11,59 @@ let webgpuDisabled = false;
 let workerJobChain = Promise.resolve();
 
 const HALLUCINATION_RE = /^(\[[^\]]{1,28}\]|\([^)]{1,28}\)|♪+|…+|\.+|-+|_+)$/i;
+const BOILERPLATE_HALLUCINATION_RE =
+  /^(subt[ií]tulos\s+(realizados\s+)?por\b.*|gracias\s+por\s+ver.*|suscr[ií]bete.*|amara\.org.*|thanks?\s+for\s+watching.*|please\s+subscribe.*)$/i;
+
+const WHISPER_LANG_MAP = {
+  es: "spanish",
+  en: "english",
+  zh: "chinese",
+  ja: "japanese",
+  ko: "korean",
+  fr: "french",
+  de: "german",
+  pt: "portuguese",
+  ru: "russian",
+  it: "italian",
+  ar: "arabic",
+  th: "thai",
+  vi: "vietnamese",
+  id: "indonesian",
+  ms: "malay",
+  tr: "turkish",
+  hi: "hindi"
+};
+
+const ES_SIGNAL_RE =
+  /\b(que|de|la|el|los|las|un|una|por|para|con|como|pero|no|te|me|se|lo|le|es|son|estoy|estas|esta|eres|soy|tengo|tienes|tiene|quiero|quieres|quiere|puedo|puedes|puede|vamos|vete|dime|mira|espera|deja|dejame|callate|basta|perdon|gracias|hola|adios|siento|amo|senor|senora|amor|vida|casa|dinero|verdad|mentira|culpa|favor|claro|listo|dale|porque|cuando|donde|quien|todo|nada|siempre|nunca|aqui|ahora|muy|mas|bien|mal|mi|tu|su)\b/i;
+const EN_SIGNAL_RE =
+  /\b(the|and|you|your|that|this|with|have|will|would|could|should|what|when|where|why|who|how|are|was|were|don't|can't|won't|isn't|aren't|didn't|i'm|you're|he's|she's|we're|they're|it's|please|sorry|thank|thanks|hello|hey|stop|wait|leave|because|really|never|always|nothing|everything)\b/i;
+
+function foldLatinAccents(text) {
+  return String(text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+function classifyCuesLanguage(cues) {
+  let esCues = 0;
+  let enCues = 0;
+  for (const c of cues || []) {
+    const raw = String(c?.text || "").trim();
+    if (!raw) continue;
+    const folded = foldLatinAccents(raw);
+    const hasEsMark = /[¿¡ñáéíóúü]/i.test(raw);
+    const esWordHits = (folded.match(new RegExp(ES_SIGNAL_RE.source, "gi")) || []).length;
+    const enWordHits = (raw.match(new RegExp(EN_SIGNAL_RE.source, "gi")) || []).length;
+
+    if (hasEsMark || (esWordHits >= 1 && esWordHits >= enWordHits)) {
+      esCues++;
+    } else if (enWordHits >= 1 && esWordHits === 0) {
+      enCues++;
+    }
+  }
+  return { esCues, enCues };
+}
 
 async function detectWebGpu() {
   if (webgpuDisabled) return false;
@@ -170,10 +223,18 @@ function cleanText(raw) {
     .trim();
 }
 
+function isFilteredCueText(text) {
+  if (!text) return true;
+  if (HALLUCINATION_RE.test(text)) return true;
+  if (BOILERPLATE_HALLUCINATION_RE.test(text)) return true;
+  return false;
+}
+
 function normalizeLanguage(langRaw) {
   const s = String(langRaw || "").trim().toLowerCase();
   if (!s || s === "auto") return "";
-  return s.split(/[-_]/)[0];
+  const base = s.split(/[-_]/)[0];
+  return WHISPER_LANG_MAP[base] || base;
 }
 
 function normalizeChunks(result, durationFallback = 0) {
@@ -184,7 +245,7 @@ function normalizeChunks(result, durationFallback = 0) {
   for (let i = 0; i < rawChunks.length; i++) {
     const c = rawChunks[i];
     const text = cleanText(c?.text);
-    if (!text || HALLUCINATION_RE.test(text)) continue;
+    if (isFilteredCueText(text)) continue;
 
     const ts = Array.isArray(c.timestamp) ? c.timestamp : [prevEnd, null];
     let start = typeof ts[0] === "number" && Number.isFinite(ts[0]) ? Math.max(0, ts[0]) : prevEnd;
@@ -221,7 +282,7 @@ function normalizeChunks(result, durationFallback = 0) {
 
   if (cues.length === 0 && typeof result?.text === "string") {
     const t = cleanText(result.text);
-    if (t && !HALLUCINATION_RE.test(t)) {
+    if (!isFilteredCueText(t)) {
       cues.push({
         start: 0,
         end: Math.max(1.5, durationFallback || 3),
@@ -249,14 +310,16 @@ function isGarbledOutput(cues, duration, rawText) {
   return false;
 }
 
-async function runTranscribe({ model, mirror, audio, language, durationSec }) {
+async function runTranscribe({ model, mirror, audio, language, hintLanguage, durationSec }) {
   await ensureModel({ model, mirror, forceWasm: false });
   const options = {
     task: "transcribe",
     chunk_length_s: 30,
     stride_length_s: 5,
     return_timestamps: true,
-    condition_on_previous_text: false
+    condition_on_previous_text: false,
+    no_repeat_ngram_size: 3,
+    repetition_penalty: 1.06
   };
   const normLang = normalizeLanguage(language);
   if (normLang) options.language = normLang;
@@ -291,7 +354,44 @@ async function runTranscribe({ model, mirror, audio, language, durationSec }) {
     cues = normalizeChunks(out, durationSec || 0);
   }
 
-  return cues;
+  let detectedLanguage = "";
+  if (normLang === "spanish") {
+    detectedLanguage = "es";
+  } else if (normLang === "english") {
+    detectedLanguage = "en";
+  } else if (!normLang && cues.length > 0) {
+    const { esCues, enCues } = classifyCuesLanguage(cues);
+    const shouldRetrySpanish =
+      (esCues >= 1 && enCues >= 1) || (hintLanguage === "es" && enCues >= 1 && esCues === 0);
+
+    if (shouldRetrySpanish) {
+      try {
+        self.postMessage({
+          type: "status",
+          state: "loading",
+          message: "检测到西语混合/漂移，锁定西语 (ES) 重新识别本段..."
+        });
+        const esOut = await transcriber(audio, { ...options, language: "spanish" });
+        const esRetryCues = normalizeChunks(esOut, durationSec || 0);
+        if (esRetryCues.length > 0 && !isGarbledOutput(esRetryCues, durationSec || 0, esOut?.text)) {
+          cues = esRetryCues;
+          detectedLanguage = "es";
+        }
+      } catch {
+        // Keep initial cues if Spanish retry fails
+      }
+    }
+
+    if (!detectedLanguage) {
+      if (esCues >= 1 && esCues >= enCues) {
+        detectedLanguage = "es";
+      } else if (enCues >= 1 && esCues === 0) {
+        detectedLanguage = "en";
+      }
+    }
+  }
+
+  return { cues, detectedLanguage };
 }
 
 self.addEventListener("message", (event) => {
@@ -307,13 +407,14 @@ self.addEventListener("message", (event) => {
       }
 
       if (msg.type === "transcribe") {
-        const cues = await runTranscribe(msg);
+        const { cues, detectedLanguage } = await runTranscribe(msg);
         self.postMessage({
           type: "result",
           id: msg.id,
           ok: true,
           cues,
-          device: currentDevice
+          device: currentDevice,
+          detectedLanguage
         });
       }
     })

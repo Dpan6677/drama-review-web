@@ -1,5 +1,5 @@
 import { extractAudio16kMono } from "./audio-extractor.js";
-import { translateLines, getLastTranslateStats, resetChannelHealth, clearCachedLines } from "./translator.js";
+import { translateLines, getLastTranslateStats, resetChannelHealth, clearCachedLines, isSuspiciousTranslation } from "./translator.js";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -598,7 +598,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=8", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=9", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -750,11 +750,7 @@ function isCjkText(text) {
 function hasReadableTargetText(tr, orig, targetLang) {
   const t = String(tr || "").trim();
   if (!t) return false;
-  if (targetLang.startsWith("zh") && !/[\u4e00-\u9fff]/.test(t)) {
-    // If original had many Latin words and translation produced no Hanzi, treat as failed
-    if (/[A-Za-zÀ-ÖØ-öø-ÿ]{3,}/.test(orig || "")) return false;
-  }
-  return true;
+  return !isSuspiciousTranslation(orig, t, targetLang);
 }
 
 async function processClip(ep, clip, { retranslateOnly = false } = {}) {
@@ -776,6 +772,7 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
     const mirror = el.chkMirror.checked;
 
     let rawCues = [];
+    let workerDetectedLang = "";
 
     if (retranslateOnly && Array.isArray(clip.cues) && clip.cues.length > 0) {
       rawCues = clip.cues.map((c) => ({ start: c.start, end: c.end, text: c.orig }));
@@ -811,11 +808,18 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
           mirror,
           audio: samples,
           language: sourceLang,
+          hintLanguage: sourceLang === "auto" ? ep.detectedLang || "" : "",
           durationSec
         },
         [samples.buffer]
       );
       rawCues = Array.isArray(res?.cues) ? res.cues : [];
+      if (sourceLang === "auto" && res?.detectedLanguage) {
+        workerDetectedLang = res.detectedLanguage;
+        if (res.detectedLanguage === "es" || !ep.detectedLang) {
+          ep.detectedLang = res.detectedLanguage;
+        }
+      }
     }
 
     if (rawCues.length === 0) {
@@ -824,6 +828,7 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
       return;
     }
 
+    const transSourceLang = sourceLang === "auto" && workerDetectedLang ? workerDetectedLang : sourceLang;
     const origLines = rawCues.map((c) => c.text);
     const translated = await translateLines(
       origLines,
@@ -833,7 +838,7 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
           el.transProgress.textContent = `翻译中 (${done}/${total}) · ${clip.name}`;
         }
       },
-      sourceLang
+      transSourceLang
     );
 
     const stats = getLastTranslateStats();
@@ -890,6 +895,7 @@ async function startEpisodePipeline(ep, { retranslateOnly = false, forceReset = 
 
   if (forceReset) {
     resetChannelHealth();
+    if (!retranslateOnly) ep.detectedLang = "";
     for (const c of ep.clips) {
       if (!retranslateOnly) c.cues = [];
       c.status = "idle";
@@ -1636,13 +1642,15 @@ function updateSubtitleOverlay() {
     const key = `${clip.id}|${active.startMs}|${mode}|${active.tr}|${active.orig}`;
     if (state.lastSubKey !== key) {
       state.lastSubKey = key;
-      const trText = active.tr || active.orig || "";
+      const trText =
+        active.tr ||
+        (active.trFailed ? (active.orig ? `[待重译] ${active.orig}` : "[待重译]") : active.orig || "");
       if (mode === "zh") {
         el.subZh.textContent = trText;
         el.subOrig.style.display = "none";
       } else if (mode === "bilingual") {
-        el.subZh.textContent = trText;
-        el.subOrig.textContent = active.orig && active.orig !== trText ? active.orig : "";
+        el.subZh.textContent = active.tr || (active.trFailed ? "[待重译]" : active.orig || "");
+        el.subOrig.textContent = active.orig && active.orig !== el.subZh.textContent ? active.orig : "";
         el.subOrig.style.display = el.subOrig.textContent ? "block" : "none";
       } else {
         el.subZh.textContent = active.orig || "";
@@ -3310,6 +3318,9 @@ function bindEvents() {
       showToast("请先载入并播放一集视频");
       return;
     }
+    const targetLang = el.selTargetLang.value || "zh-CN";
+    const allLines = ep.clips.flatMap((c) => (c.cues || []).map((cue) => cue.orig));
+    clearCachedLines(allLines, targetLang);
     showToast(`正在强制重译「${ep.name}」...`);
     startEpisodePipeline(ep, { retranslateOnly: false, forceReset: true });
   });
