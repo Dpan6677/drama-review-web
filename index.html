@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=2" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -207,6 +207,7 @@
             <input type="checkbox" id="chkJianying" checked /> 剪映排版
           </label>
           <button class="btn btn-primary" id="btnExportEpisodeSrt" title="按当前排列顺序合并导出纯译文字幕 (.srt)">导出本集中文字幕 (.srt)</button>
+          <button class="btn btn-green" id="btnExportJianying" title="一剧生成一个剪映草稿，每集独立一条时间线（视频 + 译文字幕自动上轨），后续导入自动追加">🎬 导入剪映</button>
           <button class="btn btn-sm" id="btnQuickMark" title="切换批注模式并在当前时间点打点 (M)">💬 打点 (M)</button>
           <button class="btn btn-amber btn-sm" id="btnQuickRedo" title="切换重做模式并标记当前片段需要重新生成的部分 (R)">🔁 标重做 (R)</button>
         </div>
@@ -320,8 +321,56 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="jianyingModal">
+    <div class="modal-card">
+      <h3>🎬 一键导入剪映（一剧一草稿 · 每集独立时间线）</h3>
+      <div style="font-size:12.5px; color:var(--muted); line-height:1.6;">
+        将选中的剧集直接写入你电脑的剪映草稿目录，生成<b>同一个剪映草稿</b>（每集一条独立时间线，含视频轨与译文字幕轨；后续导入第2集、第3集自动追加进同一草稿）。
+      </div>
+
+      <div class="jy-dir-row">
+        <button class="btn btn-primary btn-sm" type="button" id="btnPickJyDir">📁 授权剪映草稿目录</button>
+        <span id="jyDirStatus" style="font-size:12px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1;">尚未授权目录（首次需选一次草稿文件夹）</span>
+      </div>
+
+      <div style="margin-top:8px; font-size:12px; font-weight:700;">剪映草稿箱本地路径（用于剪映定位视频素材，填一次自动记住）：</div>
+      <div class="share-url-row">
+        <input type="text" id="txtJyDraftRoot" placeholder="例如：D:\剪映\JianyingPro Drafts" />
+      </div>
+
+      <div style="margin-top:8px; font-size:12px; font-weight:700;">已有剧集草稿（选中即往该草稿直接追加新时间线）：</div>
+      <div class="share-url-row">
+        <select id="selJyExistingDraft">
+          <option value="">➕ 新建剧集草稿（输入下方名称）</option>
+        </select>
+        <button class="btn btn-xs" type="button" id="btnRefreshJyDrafts" title="重新扫描剪映草稿目录">刷新</button>
+      </div>
+
+      <div style="margin-top:8px; font-size:12px; font-weight:700;">剪映草稿名称（同名草稿自动追加新时间线，不覆盖已有剧集）：</div>
+      <div class="share-url-row">
+        <input type="text" id="txtJyDraftName" placeholder="例如：少爷别跑_审片草稿" />
+      </div>
+      <div class="jy-hint-box" id="jyModeHint"></div>
+
+      <div style="margin-top:8px; font-size:12px; font-weight:700;">导入范围：</div>
+      <div class="share-url-row">
+        <select id="selJyScope">
+          <option value="current" selected>仅当前正在播放的这一集</option>
+          <option value="approved">仅已标「通过」的剧集（批量导入）</option>
+          <option value="all">全部剧集（每集独立一条时间线）</option>
+        </select>
+      </div>
+
+      <div id="jyResultBox" style="margin-top:10px; font-size:12px; color:var(--accent-text); line-height:1.55;"></div>
+      <div style="display:flex; justify-content:flex-end; align-items:center; gap:8px; margin-top:14px;">
+        <button class="btn btn-sm" type="button" id="btnCloseJyModal">关闭</button>
+        <button class="btn btn-green btn-sm" type="button" id="btnStartJyExport">开始导入剪映</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/app.js?v=2"></script>
 </body>
 </html>

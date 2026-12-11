@@ -7,9 +7,19 @@ import {
   parseSrtOrVtt,
   buildClipsFromFiles
 } from "./folder-parser.js";
+import {
+  isFileSystemAccessSupported,
+  saveDraftRootHandle,
+  loadDraftRootHandle,
+  ensureReadWritePermission,
+  listJianyingDraftsFromHandle,
+  probeVideoMetaInBrowser,
+  exportToJianyingFromBrowser
+} from "./jianying-browser-exporter.js";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
+const JY_ROOT_PATH_KEY = "drama_cloud_jy_root_path_v1";
 const THEMES = ["ocean", "matcha", "peach", "cocoa"];
 
 const ISSUE_TAGS = [
@@ -88,6 +98,7 @@ const el = {
   chkAutoChain: $("chkAutoChain"),
   chkJianying: $("chkJianying"),
   btnExportEpisodeSrt: $("btnExportEpisodeSrt"),
+  btnExportJianying: $("btnExportJianying"),
   btnQuickMark: $("btnQuickMark"),
   btnQuickRedo: $("btnQuickRedo"),
 
@@ -134,6 +145,19 @@ const el = {
   redoList: $("redoList"),
   btnCopyRedos: $("btnCopyRedos"),
 
+  jianyingModal: $("jianyingModal"),
+  btnPickJyDir: $("btnPickJyDir"),
+  jyDirStatus: $("jyDirStatus"),
+  txtJyDraftRoot: $("txtJyDraftRoot"),
+  selJyExistingDraft: $("selJyExistingDraft"),
+  btnRefreshJyDrafts: $("btnRefreshJyDrafts"),
+  txtJyDraftName: $("txtJyDraftName"),
+  jyModeHint: $("jyModeHint"),
+  selJyScope: $("selJyScope"),
+  jyResultBox: $("jyResultBox"),
+  btnCloseJyModal: $("btnCloseJyModal"),
+  btnStartJyExport: $("btnStartJyExport"),
+
   toast: $("toast")
 };
 
@@ -175,7 +199,10 @@ const state = {
   workerSeq: 0,
   workerPending: new Map(),
   workerReady: false,
-  workerDownloadHint: ""
+  workerDownloadHint: "",
+
+  jyRootHandle: null,
+  jyExistingDrafts: []
 };
 
 /* ---------------- Helpers ---------------- */
@@ -1805,6 +1832,88 @@ function downloadTextFile(filename, content) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+async function prepareEpisodeCuesForExport(ep, { includeVideoDimensions = false } = {}) {
+  const clipsWithMeta = [];
+  for (let i = 0; i < ep.clips.length; i++) {
+    const clip = ep.clips[i];
+    if ((!clip.duration || (includeVideoDimensions && (!clip.videoWidth || !clip.videoHeight))) && clip.file) {
+      const meta = await probeVideoMetaInBrowser(clip.file);
+      if (meta.durationMs > 0 && !clip.duration) clip.duration = meta.durationMs / 1000;
+      clip.videoWidth = meta.width;
+      clip.videoHeight = meta.height;
+    }
+    if (clip.status === "idle") {
+      await processClip(ep, clip);
+    } else if (clip.promise) {
+      await clip.promise;
+    }
+  }
+
+  const targetLang = el.selTargetLang.value || "zh-CN";
+  const sourceLang = el.selLang.value || "auto";
+
+  // Retry any cue that failed translation before exporting
+  for (const clip of ep.clips) {
+    const failedIndices = [];
+    const retryLines = [];
+    (clip.cues || []).forEach((c, idx) => {
+      if (!hasReadableTargetText(c.tr, c.orig, targetLang)) {
+        failedIndices.push(idx);
+        retryLines.push(c.orig);
+      }
+    });
+    if (retryLines.length > 0) {
+      resetChannelHealth();
+      const retried = await translateLines(retryLines, targetLang, null, sourceLang);
+      failedIndices.forEach((cueIdx, rIdx) => {
+        const val = retried[rIdx] || "";
+        if (hasReadableTargetText(val, clip.cues[cueIdx].orig, targetLang)) {
+          clip.cues[cueIdx].tr = val;
+          clip.cues[cueIdx].trFailed = false;
+        }
+      });
+    }
+  }
+
+  const mergedRawCues = [];
+  let offsetMs = 0;
+  let omittedForeignCount = 0;
+
+  for (const clip of ep.clips) {
+    const clipDurMs = Math.round((clip.duration || 0) * 1000);
+    let maxCueEndMs = 0;
+
+    for (const c of clip.cues || []) {
+      if (c.endMs > maxCueEndMs) maxCueEndMs = c.endMs;
+      if (!c.tr && targetLang.startsWith("zh")) {
+        omittedForeignCount++;
+        continue;
+      }
+      const outText = (c.tr || (!targetLang.startsWith("zh") ? c.orig : "")).trim();
+      if (!outText) continue;
+
+      mergedRawCues.push({
+        startMs: offsetMs + c.startMs,
+        endMs: offsetMs + Math.max(c.startMs + 300, c.endMs),
+        text: outText
+      });
+    }
+
+    const effectiveDurMs = clipDurMs > 0 ? clipDurMs : Math.max(1000, maxCueEndMs);
+    clipsWithMeta.push({
+      displayName: clip.name,
+      file: clip.file,
+      durationMs: effectiveDurMs,
+      width: clip.videoWidth || 1080,
+      height: clip.videoHeight || 1920
+    });
+    offsetMs += clipDurMs > 0 ? clipDurMs : maxCueEndMs;
+  }
+
+  const finalCues = buildJianyingCues(mergedRawCues, targetLang, el.chkJianying.checked);
+  return { finalCues, clipsWithMeta, offsetMs, omittedForeignCount, targetLang };
+}
+
 async function exportCurrentEpisodeSrt() {
   const ep = getActiveEpisode();
   if (!ep || ep.clips.length === 0) {
@@ -1816,76 +1925,7 @@ async function exportCurrentEpisodeSrt() {
   el.btnExportEpisodeSrt.textContent = "正在汇总本集字幕...";
 
   try {
-    // Ensure every remaining clip has finished ASR + translation & has accurate duration
-    for (let i = 0; i < ep.clips.length; i++) {
-      const clip = ep.clips[i];
-      if (!clip.duration && clip.file) {
-        clip.duration = await probeVideoDuration(clip.file);
-      }
-      if (clip.status === "idle") {
-        await processClip(ep, clip);
-      } else if (clip.promise) {
-        await clip.promise;
-      }
-    }
-
-    const targetLang = el.selTargetLang.value || "zh-CN";
-    const sourceLang = el.selLang.value || "auto";
-
-    // Retry any cue that failed translation before exporting
-    for (const clip of ep.clips) {
-      const failedIndices = [];
-      const retryLines = [];
-      (clip.cues || []).forEach((c, idx) => {
-        if (!hasReadableTargetText(c.tr, c.orig, targetLang)) {
-          failedIndices.push(idx);
-          retryLines.push(c.orig);
-        }
-      });
-      if (retryLines.length > 0) {
-        resetChannelHealth();
-        const retried = await translateLines(retryLines, targetLang, null, sourceLang);
-        failedIndices.forEach((cueIdx, rIdx) => {
-          const val = retried[rIdx] || "";
-          if (hasReadableTargetText(val, clip.cues[cueIdx].orig, targetLang)) {
-            clip.cues[cueIdx].tr = val;
-            clip.cues[cueIdx].trFailed = false;
-          }
-        });
-      }
-    }
-
-    const mergedRawCues = [];
-    let offsetMs = 0;
-    let omittedForeignCount = 0;
-
-    for (const clip of ep.clips) {
-      const clipDurMs = Math.round((clip.duration || 0) * 1000);
-      let maxCueEndMs = 0;
-
-      for (const c of clip.cues || []) {
-        if (c.endMs > maxCueEndMs) maxCueEndMs = c.endMs;
-        // Strictly export target language only
-        if (!c.tr) {
-          if (targetLang.startsWith("zh")) {
-            omittedForeignCount++;
-            continue;
-          }
-        }
-        const outText = (c.tr || (!targetLang.startsWith("zh") ? c.orig : "")).trim();
-        if (!outText) continue;
-
-        mergedRawCues.push({
-          startMs: offsetMs + c.startMs,
-          endMs: offsetMs + Math.max(c.startMs + 300, c.endMs),
-          text: outText
-        });
-      }
-
-      offsetMs += clipDurMs > 0 ? clipDurMs : maxCueEndMs;
-    }
-
-    const finalCues = buildJianyingCues(mergedRawCues, targetLang, el.chkJianying.checked);
+    const { finalCues, offsetMs, omittedForeignCount, targetLang } = await prepareEpisodeCuesForExport(ep);
     if (finalCues.length === 0) {
       showToast("本集暂无可导出的有效译文字幕（可能无人声或翻译通道均超时）", 4200);
       return;
@@ -1910,6 +1950,241 @@ async function exportCurrentEpisodeSrt() {
   } finally {
     el.btnExportEpisodeSrt.disabled = false;
     updateExportButtonLabel();
+  }
+}
+
+/* ---------------- Browser One-Click Jianying Multi-Timeline Export ---------------- */
+function updateJyModeHint() {
+  const typedName = (el.txtJyDraftName.value || "").trim();
+  const matched = state.jyExistingDrafts.find(
+    (d) => d.name.toLowerCase() === typedName.toLowerCase()
+  );
+  if (!state.jyRootHandle) {
+    el.jyModeHint.style.color = "var(--muted)";
+    el.jyModeHint.textContent = "提示：请先点上方「📁 授权剪映草稿目录」，选一次剪映的 JianyingPro Drafts 文件夹。";
+  } else if (matched) {
+    el.jyModeHint.style.color = matched.isLocked ? "var(--red-text)" : "var(--accent-text)";
+    el.jyModeHint.textContent = matched.isLocked
+      ? `⚠️ 剪映正在打开「${matched.name}」，请先在剪映返回首页或关闭剪映后再点导入。`
+      : `✓ 已检测到同名剧集草稿「${matched.name}」（当前已有 ${matched.timelineCount} 条时间线），本次导入将自动在里面新增时间线，不覆盖旧剧集！`;
+  } else {
+    el.jyModeHint.style.color = "var(--amber-text)";
+    el.jyModeHint.textContent = typedName
+      ? `将新建剧集草稿「${typedName}」；以后再导后续分集时输入同一草稿名即可自动追加进同一草稿。`
+      : "请输入草稿名称，或从上方下拉框选一个已有草稿。";
+  }
+}
+
+async function refreshJianyingDrafts() {
+  if (!state.jyRootHandle) return;
+  try {
+    const { drafts, detectedRootPath } = await listJianyingDraftsFromHandle(state.jyRootHandle);
+    state.jyExistingDrafts = drafts || [];
+
+    if (detectedRootPath && !el.txtJyDraftRoot.value.trim()) {
+      el.txtJyDraftRoot.value = detectedRootPath;
+      try {
+        localStorage.setItem(JY_ROOT_PATH_KEY, detectedRootPath);
+      } catch {
+        // Ignore
+      }
+    }
+
+    el.selJyExistingDraft.innerHTML = `<option value="">➕ 新建剧集草稿（输入下方名称）</option>`;
+    for (const d of state.jyExistingDrafts) {
+      const opt = document.createElement("option");
+      opt.value = d.name;
+      const lockMark = d.isLocked ? " 🔒打开中" : "";
+      opt.textContent = `${d.name} (已有 ${d.timelineCount} 条时间线)${lockMark}`;
+      el.selJyExistingDraft.appendChild(opt);
+    }
+
+    const curTyped = (el.txtJyDraftName.value || "").trim().toLowerCase();
+    const matched = state.jyExistingDrafts.find((d) => d.name.toLowerCase() === curTyped);
+    if (matched) {
+      el.selJyExistingDraft.value = matched.name;
+    }
+  } catch (err) {
+    el.jyResultBox.textContent = `扫描草稿目录失败：${err?.message || err}`;
+  }
+  updateJyModeHint();
+}
+
+async function pickJianyingDirectory() {
+  if (!isFileSystemAccessSupported()) {
+    showToast("请使用 Chrome 或 Edge 桌面版浏览器，才能直接写入本地剪映草稿目录", 4000);
+    return false;
+  }
+  try {
+    const handle = await window.showDirectoryPicker({
+      id: "jianying-drafts",
+      mode: "readwrite"
+    });
+    state.jyRootHandle = handle;
+    await saveDraftRootHandle(handle);
+    el.jyDirStatus.textContent = `已授权目录：${handle.name}`;
+    el.jyDirStatus.style.color = "var(--green-text)";
+    await refreshJianyingDrafts();
+    return true;
+  } catch (err) {
+    if (err && err.name !== "AbortError") {
+      el.jyResultBox.textContent = `目录授权失败：${err?.message || err}`;
+    }
+    return false;
+  }
+}
+
+async function openJianyingModal() {
+  if (state.episodeFolders.length === 0) {
+    showToast("请先载入剧集文件夹后再导入剪映");
+    return;
+  }
+
+  el.jyResultBox.textContent = "";
+  const activeEp = getActiveEpisode();
+  const baseName = (state.rootName || activeEp?.name || "短剧审片草稿").replace(/[\\/:*?"<>|]/g, "_");
+  el.txtJyDraftName.value = `${baseName}_审片草稿`;
+
+  try {
+    const savedPath = localStorage.getItem(JY_ROOT_PATH_KEY) || "";
+    if (savedPath && !el.txtJyDraftRoot.value.trim()) {
+      el.txtJyDraftRoot.value = savedPath;
+    }
+  } catch {
+    // Ignore
+  }
+
+  el.jianyingModal.classList.add("show");
+
+  if (!isFileSystemAccessSupported()) {
+    el.btnPickJyDir.disabled = true;
+    el.btnStartJyExport.disabled = true;
+    el.jyDirStatus.textContent = "当前浏览器不支持直接写入本地文件夹";
+    el.jyDirStatus.style.color = "var(--red-text)";
+    el.jyResultBox.style.color = "var(--red-text)";
+    el.jyResultBox.textContent = "一键导入剪映需要 Chrome 或 Edge 桌面版浏览器；Safari / 手机端暂请使用「导出本集中文字幕 (.srt)」。";
+    return;
+  }
+
+  el.btnPickJyDir.disabled = false;
+  el.btnStartJyExport.disabled = false;
+  el.jyResultBox.style.color = "var(--accent-text)";
+
+  if (!state.jyRootHandle) {
+    const stored = await loadDraftRootHandle();
+    if (stored && (await ensureReadWritePermission(stored, false))) {
+      state.jyRootHandle = stored;
+    }
+  }
+
+  if (state.jyRootHandle) {
+    el.jyDirStatus.textContent = `已授权目录：${state.jyRootHandle.name}`;
+    el.jyDirStatus.style.color = "var(--green-text)";
+    await refreshJianyingDrafts();
+  } else {
+    el.jyDirStatus.textContent = "尚未授权目录（点击左侧按钮选一次 JianyingPro Drafts）";
+    el.jyDirStatus.style.color = "var(--muted)";
+    updateJyModeHint();
+  }
+}
+
+async function startJianyingExport() {
+  if (!isFileSystemAccessSupported()) return;
+
+  if (!state.jyRootHandle) {
+    const ok = await pickJianyingDirectory();
+    if (!ok) return;
+  } else {
+    const granted = await ensureReadWritePermission(state.jyRootHandle, true);
+    if (!granted) {
+      el.jyResultBox.style.color = "var(--red-text)";
+      el.jyResultBox.textContent = "需要读写剪映草稿目录的权限，请重新点击授权。";
+      return;
+    }
+  }
+
+  const rootPathText = (el.txtJyDraftRoot.value || "").trim();
+  try {
+    localStorage.setItem(JY_ROOT_PATH_KEY, rootPathText);
+  } catch {
+    // Ignore
+  }
+
+  const draftName = (el.txtJyDraftName.value || "").trim() || "短剧审片草稿";
+  const scope = el.selJyScope.value || "current";
+  let targetEps = [];
+
+  if (scope === "current") {
+    const active = getActiveEpisode();
+    if (!active) {
+      showToast("当前没有正在播放的剧集");
+      return;
+    }
+    targetEps = [active];
+  } else if (scope === "approved") {
+    targetEps = state.episodeFolders.filter((e) => e.status === "approved");
+    if (targetEps.length === 0) {
+      showToast("目前没有已标记「通过」的剧集");
+      return;
+    }
+  } else {
+    targetEps = state.episodeFolders.slice();
+  }
+
+  el.btnStartJyExport.disabled = true;
+  el.btnStartJyExport.textContent = "正在生成剪映草稿...";
+  el.jyResultBox.style.color = "var(--accent-text)";
+
+  try {
+    const preparedEpisodes = [];
+    for (let i = 0; i < targetEps.length; i++) {
+      const ep = targetEps[i];
+      el.jyResultBox.textContent = `正在准备第 ${i + 1}/${targetEps.length} 集字幕与视频信息：${ep.name}...`;
+      const { finalCues, clipsWithMeta } = await prepareEpisodeCuesForExport(ep, {
+        includeVideoDimensions: true
+      });
+      preparedEpisodes.push({
+        name: ep.name,
+        clips: clipsWithMeta,
+        cues: finalCues
+      });
+    }
+
+    const res = await exportToJianyingFromBrowser({
+      rootHandle: state.jyRootHandle,
+      rootPathText,
+      draftName,
+      episodes: preparedEpisodes,
+      appendIfExists: true,
+      onProgress: (msg) => {
+        el.jyResultBox.textContent = msg;
+      }
+    });
+
+    const isAppended = res.action === "appended";
+    const pathTip = rootPathText
+      ? ""
+      : "<br /><span style='color:var(--amber-text);'>提示：未填草稿箱本地路径时，若剪映提示链接素材，指向草稿内 Resources 目录即可（填入一次路径后永久免链接）。</span>";
+
+    el.jyResultBox.style.color = "var(--green-text)";
+    el.jyResultBox.innerHTML = isAppended
+      ? `✅ 已成功往剪映草稿「<b>${escapeHtml(res.draftName)}</b>」追加 <b>${res.addedTimelineCount}</b> 条新时间线！<br />草稿内现有时间线总数：<b>${res.timelineCount}</b> 条（本次共写入 ${res.totalClips} 段视频、${res.totalCues} 句译文字幕）。<br />打开剪映（如开着请先退回首页重进），即可在同一草稿顶部切换各集时间线！${pathTip}`
+      : `✅ 已成功创建剪映草稿「<b>${escapeHtml(res.draftName)}</b>」！<br />共生成 <b>${res.timelineCount}</b> 条独立时间线（${res.totalClips} 段视频、${res.totalCues} 句译文字幕）。<br />下次导入下一集时选同一草稿即可自动追加时间线！${pathTip}`;
+
+    await refreshJianyingDrafts();
+    showToast(
+      isAppended
+        ? `已追加进剪映草稿「${res.draftName}」（现有 ${res.timelineCount} 条时间线）`
+        : `已生成剪映草稿「${res.draftName}」（共 ${res.timelineCount} 条时间线）`,
+      4500
+    );
+  } catch (err) {
+    el.jyResultBox.style.color = "var(--red-text)";
+    el.jyResultBox.textContent = `导入失败：${err?.message || err}`;
+    showToast(`导入剪映失败：${err?.message || err}`, 4200);
+  } finally {
+    el.btnStartJyExport.disabled = false;
+    el.btnStartJyExport.textContent = "开始导入剪映";
   }
 }
 
@@ -2220,6 +2495,33 @@ function bindEvents() {
   el.btnCopyRedos.addEventListener("click", copyRedoSummary);
 
   el.btnExportEpisodeSrt.addEventListener("click", exportCurrentEpisodeSrt);
+  el.btnExportJianying.addEventListener("click", openJianyingModal);
+  el.btnCloseJyModal.addEventListener("click", () => el.jianyingModal.classList.remove("show"));
+  el.jianyingModal.addEventListener("click", (e) => {
+    if (e.target === el.jianyingModal) el.jianyingModal.classList.remove("show");
+  });
+  el.btnPickJyDir.addEventListener("click", pickJianyingDirectory);
+  el.btnRefreshJyDrafts.addEventListener("click", refreshJianyingDrafts);
+  el.selJyExistingDraft.addEventListener("change", () => {
+    if (el.selJyExistingDraft.value) {
+      el.txtJyDraftName.value = el.selJyExistingDraft.value;
+    }
+    updateJyModeHint();
+  });
+  el.txtJyDraftName.addEventListener("input", () => {
+    const val = (el.txtJyDraftName.value || "").trim().toLowerCase();
+    const matched = state.jyExistingDrafts.find((d) => d.name.toLowerCase() === val);
+    el.selJyExistingDraft.value = matched ? matched.name : "";
+    updateJyModeHint();
+  });
+  el.txtJyDraftRoot.addEventListener("input", () => {
+    try {
+      localStorage.setItem(JY_ROOT_PATH_KEY, (el.txtJyDraftRoot.value || "").trim());
+    } catch {
+      // Ignore
+    }
+  });
+  el.btnStartJyExport.addEventListener("click", startJianyingExport);
 
   el.player.addEventListener("timeupdate", () => {
     updateSubtitleOverlay();
