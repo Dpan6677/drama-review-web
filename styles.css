@@ -577,6 +577,101 @@ input[type="range"] { accent-color: var(--accent); width: 66px; cursor: pointer;
   font-size: 11.5px; color: var(--amber-text); margin: 4px 0 6px; line-height: 1.45;
 }
 
+/* Multi-Drama Workspace Strip */
+.drama-bar {
+  display: none; align-items: center; gap: 6px;
+  padding: 6px 13px; background: var(--panel-soft);
+  border-bottom: 1.5px solid var(--border); flex-shrink: 0;
+  overflow-x: auto;
+}
+.drama-bar.show { display: flex; }
+.drama-bar::-webkit-scrollbar { height: 4px; }
+.drama-bar::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+.drama-bar-label {
+  font-size: 11.5px; font-weight: 700; color: var(--muted); white-space: nowrap; margin-right: 2px;
+}
+.drama-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px;
+  background: var(--card); border: 1px solid var(--border); color: var(--muted);
+  cursor: pointer; font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0;
+  transition: 0.14s;
+}
+.drama-chip:hover { background: var(--card-hover); color: var(--text); border-color: var(--border-hover); }
+.drama-chip.active {
+  background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text);
+}
+.drama-chip-meta {
+  font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
+  background: var(--input-bg); border: 1px solid var(--border); color: var(--text);
+}
+.drama-chip-close {
+  border: none; background: transparent; color: var(--muted);
+  cursor: pointer; font-size: 11.5px; padding: 0 3px; line-height: 1; border-radius: 4px;
+}
+.drama-chip-close:hover { color: var(--red-text); background: var(--red-soft); }
+.drama-bar-tools { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-shrink: 0; }
+
+/* Jianying Episode Multi-Select Checklist */
+.jy-ep-toolbar {
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+  margin: 4px 0 6px;
+}
+.jy-ep-list {
+  max-height: 185px; overflow-y: auto;
+  background: var(--input-bg); border: 1px solid var(--border); border-radius: 10px;
+  padding: 6px; display: flex; flex-direction: column; gap: 4px;
+}
+.jy-ep-list::-webkit-scrollbar, .history-list::-webkit-scrollbar { width: 6px; }
+.jy-ep-list::-webkit-scrollbar-thumb, .history-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+.jy-ep-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 8px; cursor: pointer;
+  background: var(--card); border: 1px solid transparent;
+  transition: 0.12s;
+}
+.jy-ep-item:hover { background: var(--card-hover); border-color: var(--border-hover); }
+.jy-ep-item input { accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+.jy-ep-name {
+  flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; font-weight: 600; color: var(--text);
+}
+.jy-ep-pill {
+  font-size: 10.5px; padding: 1px 6px; border-radius: 999px; font-weight: 700; flex-shrink: 0;
+}
+.ep-jy-tag {
+  font-size: 10.5px; padding: 1px 5px; border-radius: 6px; font-weight: 700; flex-shrink: 0;
+  background: var(--green-soft); color: var(--green-text); border: 1px solid var(--green-border);
+}
+
+/* History Modal & Start-Screen Recent History */
+.modal-card.modal-wide { max-width: 680px; }
+.history-list {
+  max-height: 410px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+  margin-top: 8px; padding-right: 2px;
+}
+.history-card {
+  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+}
+.history-card.current { border-color: var(--accent); background: var(--accent-soft); }
+.history-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.history-title { font-size: 13.5px; font-weight: 700; color: var(--text); }
+.history-time { font-size: 11px; color: var(--muted); }
+.history-stats {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted);
+}
+.history-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.empty-history-box {
+  width: 100%; max-width: 560px; background: var(--panel); border: 1px solid var(--border);
+  border-radius: 12px; padding: 10px 14px; text-align: left;
+}
+.empty-history-title {
+  font-size: 12px; font-weight: 700; color: var(--accent-text); margin-bottom: 6px;
+  display: flex; align-items: center; justify-content: space-between;
+}
+.empty-history-items { display: flex; flex-wrap: wrap; gap: 6px; }
+
 .toast {
   position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
   background: var(--accent-dark); color: var(--on-accent); padding: 8px 18px; border-radius: 999px;

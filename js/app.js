@@ -1,9 +1,9 @@
 import { extractAudio16kMono } from "./audio-extractor.js";
 import { translateLines, getLastTranslateStats, resetChannelHealth } from "./translator.js";
 import {
-  parseDroppedItems,
-  parseDirectoryHandle,
-  parseFileList,
+  parseDroppedItemsMulti,
+  parseDirectoryHandleMulti,
+  parseFileListMulti,
   parseSrtOrVtt,
   buildClipsFromFiles
 } from "./folder-parser.js";
@@ -12,6 +12,10 @@ import {
   saveDraftRootHandle,
   loadDraftRootHandle,
   ensureReadWritePermission,
+  ensureReadPermission,
+  saveDramaDirHandle,
+  loadDramaDirHandle,
+  deleteDramaDirHandle,
   listJianyingDraftsFromHandle,
   probeVideoMetaInBrowser,
   exportToJianyingFromBrowser,
@@ -21,6 +25,7 @@ import {
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
+const HISTORY_KEY = "drama_cloud_history_v1";
 const JY_ROOT_PATH_KEY = "drama_cloud_jy_root_path_v1";
 const THEMES = ["ocean", "matcha", "peach", "cocoa"];
 
@@ -59,6 +64,9 @@ const el = {
   btnEmptyFolder: $("btnEmptyFolder"),
   btnEmptyFile: $("btnEmptyFile"),
   folderPill: $("folderPill"),
+  btnOpenHistory: $("btnOpenHistory"),
+  dramaBar: $("dramaBar"),
+  emptyHistoryBox: $("emptyHistoryBox"),
 
   selLang: $("selLang"),
   selTargetLang: $("selTargetLang"),
@@ -155,20 +163,36 @@ const el = {
   btnRefreshJyDrafts: $("btnRefreshJyDrafts"),
   txtJyDraftName: $("txtJyDraftName"),
   jyModeHint: $("jyModeHint"),
-  selJyScope: $("selJyScope"),
+  jyDramaRow: $("jyDramaRow"),
+  selJyDrama: $("selJyDrama"),
+  btnJySelAll: $("btnJySelAll"),
+  btnJySelCurrent: $("btnJySelCurrent"),
+  btnJySelApproved: $("btnJySelApproved"),
+  btnJySelUnimported: $("btnJySelUnimported"),
+  btnJySelNone: $("btnJySelNone"),
+  jySelectedCount: $("jySelectedCount"),
+  jyEpChecklist: $("jyEpChecklist"),
   jyResultBox: $("jyResultBox"),
   btnCloseJyModal: $("btnCloseJyModal"),
   btnCancelJyWait: $("btnCancelJyWait"),
   btnStartJyExport: $("btnStartJyExport"),
 
+  historyModal: $("historyModal"),
+  historyList: $("historyList"),
+  btnClearAllHistory: $("btnClearAllHistory"),
+  btnCloseHistoryModal: $("btnCloseHistoryModal"),
+
   toast: $("toast")
 };
 
 const state = {
+  dramas: [], // { id, name, episodeFolders, notes, redos, jyImportedEps, activeEpisodeId, activeClipIndex, blobUrls, hasDirHandle }
+  activeDramaId: "",
   rootName: "",
   episodeFolders: [], // { id, name, status, clips: [...], removedClips: [] }
   activeEpisodeId: "",
   activeClipIndex: -1,
+  jyImportedEps: {},
   epFilter: "all",
 
   theme: "ocean",
@@ -206,7 +230,10 @@ const state = {
 
   jyRootHandle: null,
   jyExistingDrafts: [],
-  jyWaitAbort: null
+  jyWaitAbort: null,
+  jySelectedEpNames: new Set(),
+  jyTargetDramaId: "",
+  pendingHistoryResumeName: ""
 };
 
 /* ---------------- Helpers ---------------- */
@@ -250,6 +277,10 @@ function formatSrtTime(ms) {
     2,
     "0"
   )},${String(mSec).padStart(3, "0")}`;
+}
+
+function getActiveDrama() {
+  return state.dramas.find((d) => d.id === state.activeDramaId) || null;
 }
 
 function getActiveEpisode() {
@@ -336,24 +367,168 @@ function savePrefs() {
   }
 }
 
+function syncActiveDramaToStore() {
+  const d = getActiveDrama();
+  if (!d) return;
+  d.episodeFolders = state.episodeFolders;
+  d.notes = state.notes;
+  d.redos = state.redos;
+  d.jyImportedEps = state.jyImportedEps || {};
+  d.activeEpisodeId = state.activeEpisodeId;
+  d.activeClipIndex = state.activeClipIndex;
+}
+
+function loadHistoryMap() {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveHistoryMap(map) {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function getSavedDramaRecord(dramaName) {
+  const hist = loadHistoryMap();
+  if (hist && hist[dramaName]) return hist[dramaName];
+  try {
+    const raw = localStorage.getItem(REVIEW_KEY_PREFIX + dramaName);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // Ignore
+  }
+  return { statuses: {}, notes: [], redos: [], jyImportedEps: {} };
+}
+
+function saveDramaToHistory(dramaObj = getActiveDrama()) {
+  if (!dramaObj || !dramaObj.name) return;
+  if (dramaObj.id === state.activeDramaId) syncActiveDramaToStore();
+
+  const statuses = {};
+  let approvedCount = 0;
+  let needsFixCount = 0;
+  const episodeNames = [];
+  for (const ep of dramaObj.episodeFolders || []) {
+    statuses[ep.name] = ep.status || "unreviewed";
+    if (ep.status === "approved") approvedCount++;
+    else if (ep.status === "needsfix") needsFixCount++;
+    episodeNames.push(ep.name);
+  }
+
+  const activeEp = (dramaObj.episodeFolders || []).find((e) => e.id === dramaObj.activeEpisodeId);
+  const hist = loadHistoryMap();
+  const prev = hist[dramaObj.name] || {};
+  const now = Date.now();
+
+  hist[dramaObj.name] = {
+    name: dramaObj.name,
+    createdAt: prev.createdAt || now,
+    updatedAt: now,
+    totalEpisodes: (dramaObj.episodeFolders || []).length,
+    approvedCount,
+    needsFixCount,
+    noteCount: (dramaObj.notes || []).length,
+    redoPendingCount: (dramaObj.redos || []).filter((r) => !r.done).length,
+    lastEpisodeName: activeEp?.name || prev.lastEpisodeName || episodeNames[0] || "",
+    episodeNames,
+    statuses,
+    notes: dramaObj.notes || [],
+    redos: dramaObj.redos || [],
+    jyImportedEps: dramaObj.jyImportedEps || {},
+    hasDirHandle: Boolean(dramaObj.hasDirHandle || prev.hasDirHandle)
+  };
+  saveHistoryMap(hist);
+  updateHistoryUI();
+}
+
 function persistReview() {
-  const key = REVIEW_KEY_PREFIX + (state.rootName || "default_project");
+  const d = getActiveDrama();
+  const name = d ? d.name : state.rootName || "default_project";
   const statuses = {};
   for (const ep of state.episodeFolders) {
     statuses[ep.name] = ep.status;
   }
   try {
     localStorage.setItem(
-      key,
+      REVIEW_KEY_PREFIX + name,
       JSON.stringify({
         statuses,
         notes: state.notes,
-        redos: state.redos
+        redos: state.redos,
+        jyImportedEps: state.jyImportedEps || {}
       })
     );
   } catch {
     // Ignore quota errors
   }
+  if (d) saveDramaToHistory(d);
+}
+
+function formatHistoryTime(ts) {
+  if (!ts) return "";
+  try {
+    const d = new Date(ts);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(
+      d.getMinutes()
+    )}`;
+  } catch {
+    return "";
+  }
+}
+
+function getSortedHistoryList() {
+  const hist = loadHistoryMap();
+  return Object.values(hist).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+function updateHistoryUI() {
+  const items = getSortedHistoryList();
+  if (el.btnOpenHistory) {
+    el.btnOpenHistory.textContent = `📚 历史记录 (${items.length})`;
+  }
+  renderEmptyHistoryBox(items);
+  if (el.historyModal && el.historyModal.classList.contains("show")) {
+    renderHistoryModal(items);
+  }
+}
+
+function renderEmptyHistoryBox(items = getSortedHistoryList()) {
+  if (!el.emptyHistoryBox) return;
+  if (!items || items.length === 0) {
+    el.emptyHistoryBox.style.display = "none";
+    el.emptyHistoryBox.innerHTML = "";
+    return;
+  }
+  el.emptyHistoryBox.style.display = "block";
+  el.emptyHistoryBox.innerHTML = `
+    <div class="empty-history-title">
+      <span>📚 最近审过的剧集（点一下可直接续审）</span>
+      <button type="button" class="btn btn-xs" id="btnEmptySeeAllHistory">全部 (${items.length})</button>
+    </div>
+    <div class="empty-history-items" id="emptyHistoryChips"></div>
+  `;
+  const seeAll = document.getElementById("btnEmptySeeAllHistory");
+  if (seeAll) seeAll.onclick = openHistoryModal;
+  const wrap = document.getElementById("emptyHistoryChips");
+  items.slice(0, 6).forEach((rec) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-xs";
+    const jyCnt = Object.keys(rec.jyImportedEps || {}).length;
+    const jyTag = jyCnt > 0 ? ` · 🎬${jyCnt}` : "";
+    btn.textContent = `▶ ${rec.name} (${rec.approvedCount || 0}/${rec.totalEpisodes || 0}集${jyTag})`;
+    btn.title = `上次看到：${rec.lastEpisodeName || "第1集"} · 更新于 ${formatHistoryTime(rec.updatedAt)}`;
+    btn.onclick = () => resumeDramaFromHistory(rec.name);
+    wrap.appendChild(btn);
+  });
 }
 
 function applyTheme(themeName, persist = true) {
@@ -416,7 +591,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=4", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=5", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -762,49 +937,259 @@ function updateEpisodeProgressLabel(ep) {
   }
 }
 
-/* ---------------- Loading Folders / Files ---------------- */
-function applyLoadedEpisodes(episodes, rootNameHint, autoPlayFirst) {
-  if (!episodes || episodes.length === 0) {
-    showToast("未检测到支持的视频文件（支持 mp4 / mov / mkv / webm / m4v）");
+/* ---------------- Loading Multiple Dramas & Workspace Switching ---------------- */
+function renderDramaBar() {
+  if (!el.dramaBar) return;
+  if (!state.dramas || state.dramas.length === 0) {
+    el.dramaBar.classList.remove("show");
+    el.dramaBar.innerHTML = "";
+    el.folderPill.textContent = "未载入剧集";
+    el.folderPill.title = "";
     return;
   }
 
+  el.dramaBar.classList.add("show");
+  el.dramaBar.innerHTML = `<span class="drama-bar-label">已载入剧集 (${state.dramas.length})：</span>`;
+
+  state.dramas.forEach((d) => {
+    const chip = document.createElement("div");
+    chip.className = "drama-chip" + (d.id === state.activeDramaId ? " active" : "");
+    const eps = d.id === state.activeDramaId ? state.episodeFolders : d.episodeFolders;
+    const approvedCnt = eps.filter((e) => e.status === "approved").length;
+    const jyCnt = Object.keys(d.id === state.activeDramaId ? state.jyImportedEps : d.jyImportedEps || {}).length;
+    const metaParts = [`${approvedCnt}/${eps.length}集`];
+    if (jyCnt > 0) metaParts.push(`🎬${jyCnt}`);
+
+    chip.innerHTML = `
+      <span>🎞️ ${escapeHtml(d.name)}</span>
+      <span class="drama-chip-meta">${metaParts.join(" · ")}</span>
+      <button type="button" class="drama-chip-close" title="从当前工作台关闭这部剧（历史记录仍会保留）">✕</button>
+    `;
+    chip.addEventListener("click", (e) => {
+      if (e.target.closest(".drama-chip-close")) return;
+      switchToDrama(d.id);
+    });
+    chip.querySelector(".drama-chip-close").addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeDramaFromWorkspace(d.id);
+    });
+    el.dramaBar.appendChild(chip);
+  });
+
+  const tools = document.createElement("div");
+  tools.className = "drama-bar-tools";
+  const addMore = document.createElement("button");
+  addMore.type = "button";
+  addMore.className = "btn btn-xs";
+  addMore.textContent = "+ 再加一部剧";
+  addMore.onclick = pickRootFolder;
+  tools.appendChild(addMore);
+  el.dramaBar.appendChild(tools);
+
+  const cur = getActiveDrama();
+  if (cur) {
+    el.folderPill.textContent = `${cur.name} (${state.episodeFolders.length}集)`;
+    el.folderPill.title = `当前剧集：${cur.name}（共载入 ${state.dramas.length} 部剧）`;
+  }
+}
+
+function resetStageToEmpty() {
   state.pipelineEpoch++;
-  state.blobUrls.forEach((u) => URL.revokeObjectURL(u));
-  state.blobUrls.clear();
-
-  const rootName = rootNameHint || (episodes.length === 1 ? episodes[0].name : "云端审片项目");
-  state.rootName = rootName;
-
-  let saved = { statuses: {}, notes: [], redos: [] };
+  state.pipelineRunning = false;
   try {
-    const raw = localStorage.getItem(REVIEW_KEY_PREFIX + rootName);
-    if (raw) saved = JSON.parse(raw);
+    el.player.pause();
+    el.player.removeAttribute("src");
+    el.player.load();
+  } catch {
+    // Ignore
+  }
+  state.activeDramaId = "";
+  state.rootName = "";
+  state.episodeFolders = [];
+  state.notes = [];
+  state.redos = [];
+  state.jyImportedEps = {};
+  state.activeEpisodeId = "";
+  state.activeClipIndex = -1;
+  state.blobUrls = new Map();
+  el.emptyStage.style.display = "flex";
+  el.subPendingBadge.style.display = "none";
+  el.subBox.style.display = "none";
+  el.transProgress.textContent = "就绪";
+  renderDramaBar();
+  renderEpisodeFolders();
+  renderClipStrip();
+  renderSubRail();
+  renderNotes();
+  renderRedos();
+  updateTimelineStrip();
+  updateHistoryUI();
+}
+
+function closeDramaFromWorkspace(dramaId) {
+  const idx = state.dramas.findIndex((d) => d.id === dramaId);
+  if (idx < 0) return;
+  const target = state.dramas[idx];
+  saveDramaToHistory(target);
+  if (target.blobUrls) {
+    target.blobUrls.forEach((u) => URL.revokeObjectURL(u));
+    target.blobUrls.clear();
+  }
+  state.dramas.splice(idx, 1);
+
+  if (state.dramas.length === 0) {
+    resetStageToEmpty();
+    showToast(`已关闭「${target.name}」，审片记录已自动保留在历史记录中`);
+    return;
+  }
+
+  if (state.activeDramaId === dramaId) {
+    const nextDrama = state.dramas[Math.min(idx, state.dramas.length - 1)];
+    state.activeDramaId = "";
+    switchToDrama(nextDrama.id);
+  } else {
+    renderDramaBar();
+  }
+}
+
+async function switchToDrama(dramaId, targetEpisodeName = "") {
+  const next = state.dramas.find((d) => d.id === dramaId);
+  if (!next) return;
+
+  if (state.activeDramaId && state.activeDramaId !== dramaId) {
+    syncActiveDramaToStore();
+    saveDramaToHistory();
+  }
+
+  state.pipelineEpoch++;
+  state.pipelineRunning = false;
+  try {
+    el.player.pause();
   } catch {
     // Ignore
   }
 
-  state.episodeFolders = episodes.map((ep) => ({
-    ...ep,
-    status: (saved.statuses && saved.statuses[ep.name]) || "unreviewed",
-    removedClips: []
-  }));
-  state.notes = Array.isArray(saved.notes) ? saved.notes : [];
-  state.redos = Array.isArray(saved.redos) ? saved.redos : [];
-  state.activeEpisodeId = "";
-  state.activeClipIndex = -1;
+  state.activeDramaId = next.id;
+  state.rootName = next.name;
+  state.episodeFolders = next.episodeFolders;
+  state.notes = next.notes;
+  state.redos = next.redos;
+  state.jyImportedEps = next.jyImportedEps || {};
+  state.activeEpisodeId = next.activeEpisodeId || "";
+  state.activeClipIndex = typeof next.activeClipIndex === "number" ? next.activeClipIndex : -1;
+  state.blobUrls = next.blobUrls;
 
-  el.folderPill.textContent = `${rootName} (${state.episodeFolders.length}集)`;
-  el.folderPill.title = rootName;
-
+  renderDramaBar();
   renderEpisodeFolders();
   renderNotes();
   renderRedos();
+  renderClipStrip();
+  renderSubRail();
+  updateTimelineStrip();
 
-  if (autoPlayFirst || state.episodeFolders.length === 1) {
-    loadAndPlayEpisode(state.episodeFolders[0], 0);
+  let epToPlay = null;
+  if (targetEpisodeName) {
+    epToPlay = state.episodeFolders.find((e) => e.name === targetEpisodeName) || null;
+  }
+  if (!epToPlay && state.activeEpisodeId) {
+    epToPlay = state.episodeFolders.find((e) => e.id === state.activeEpisodeId) || null;
+  }
+  if (!epToPlay && state.episodeFolders.length > 0) {
+    epToPlay = state.episodeFolders[0];
+  }
+
+  if (epToPlay) {
+    const clipIdx =
+      epToPlay.id === state.activeEpisodeId && state.activeClipIndex >= 0 ? state.activeClipIndex : 0;
+    await loadAndPlayEpisode(epToPlay, clipIdx);
   } else {
-    showToast(`已载入 ${state.episodeFolders.length} 个分集！拖动右侧任意一集到播放框即可按顺序连播翻译`, 4200);
+    el.emptyStage.style.display = "flex";
+  }
+}
+
+async function addOrUpdateDramas(dramaBatches, { autoPlayFirst = false, preferredEpisodeName = "" } = {}) {
+  if (!dramaBatches || dramaBatches.length === 0) {
+    showToast("未检测到支持的视频文件（支持 mp4 / mov / mkv / webm / m4v）");
+    return;
+  }
+
+  let firstTargetId = "";
+  let newlyAddedNames = [];
+
+  for (const batch of dramaBatches) {
+    const dramaName = batch.name || "默认剧集";
+    const saved = getSavedDramaRecord(dramaName);
+    const episodes = (batch.episodes || []).map((ep) => ({
+      ...ep,
+      status: (saved.statuses && saved.statuses[ep.name]) || "unreviewed",
+      removedClips: []
+    }));
+    if (episodes.length === 0) continue;
+
+    if (batch.dirHandle) {
+      await saveDramaDirHandle(dramaName, batch.dirHandle);
+    }
+
+    const existing = state.dramas.find((d) => d.name === dramaName);
+    if (existing) {
+      if (existing.blobUrls) {
+        existing.blobUrls.forEach((u) => URL.revokeObjectURL(u));
+        existing.blobUrls.clear();
+      }
+      existing.episodeFolders = episodes;
+      existing.notes = Array.isArray(saved.notes) ? saved.notes : existing.notes || [];
+      existing.redos = Array.isArray(saved.redos) ? saved.redos : existing.redos || [];
+      existing.jyImportedEps = saved.jyImportedEps || existing.jyImportedEps || {};
+      existing.hasDirHandle = Boolean(batch.dirHandle || existing.hasDirHandle);
+      existing.activeEpisodeId = episodes[0]?.id || "";
+      existing.activeClipIndex = 0;
+      if (existing.id === state.activeDramaId) {
+        state.episodeFolders = existing.episodeFolders;
+        state.notes = existing.notes;
+        state.redos = existing.redos;
+        state.jyImportedEps = existing.jyImportedEps;
+      }
+      saveDramaToHistory(existing);
+      if (!firstTargetId) firstTargetId = existing.id;
+    } else {
+      const dramaObj = {
+        id: `drama::${dramaName}::${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: dramaName,
+        episodeFolders: episodes,
+        notes: Array.isArray(saved.notes) ? saved.notes : [],
+        redos: Array.isArray(saved.redos) ? saved.redos : [],
+        jyImportedEps: saved.jyImportedEps || {},
+        activeEpisodeId: "",
+        activeClipIndex: -1,
+        blobUrls: new Map(),
+        hasDirHandle: Boolean(batch.dirHandle)
+      };
+      state.dramas.push(dramaObj);
+      saveDramaToHistory(dramaObj);
+      newlyAddedNames.push(dramaName);
+      if (!firstTargetId) firstTargetId = dramaObj.id;
+    }
+  }
+
+  if (!firstTargetId) {
+    showToast("未检测到支持的视频文件");
+    return;
+  }
+
+  renderDramaBar();
+  updateHistoryUI();
+
+  if (autoPlayFirst || !state.activeDramaId || dramaBatches.length === 1) {
+    await switchToDrama(firstTargetId, preferredEpisodeName);
+  }
+
+  if (dramaBatches.length > 1) {
+    showToast(
+      `已一次载入 ${dramaBatches.length} 部剧（${dramaBatches.map((d) => d.name).join("、")}），顶部可随时切换！`,
+      4500
+    );
+  } else if (newlyAddedNames.length > 0 && state.dramas.length > 1) {
+    showToast(`已新增剧集「${newlyAddedNames[0]}」（当前共 ${state.dramas.length} 部剧可切换）`, 3600);
   }
 }
 
@@ -812,13 +1197,142 @@ async function pickRootFolder() {
   if (typeof window.showDirectoryPicker === "function") {
     try {
       const dirHandle = await window.showDirectoryPicker({ mode: "read" });
-      const episodes = await parseDirectoryHandle(dirHandle);
-      applyLoadedEpisodes(episodes, dirHandle.name, false);
+      const dramas = await parseDirectoryHandleMulti(dirHandle);
+      await addOrUpdateDramas(dramas, { autoPlayFirst: dramas.length === 1 });
       return;
     } catch (err) {
       if (err && err.name === "AbortError") return;
     }
   }
+  el.inputRootFolder.value = "";
+  el.inputRootFolder.click();
+}
+
+/* ---------------- History Modal & One-Click Resume ---------------- */
+function openHistoryModal() {
+  renderHistoryModal(getSortedHistoryList());
+  el.historyModal.classList.add("show");
+}
+
+function renderHistoryModal(items = getSortedHistoryList()) {
+  el.historyList.innerHTML = "";
+  if (!items || items.length === 0) {
+    el.historyList.innerHTML = `<div style="color:var(--muted); padding:26px 10px; text-align:center; line-height:1.6;">暂无历史审片记录<br />导入剧集并开始审核后，所有进度会自动保留在这里。</div>`;
+    return;
+  }
+
+  items.forEach((rec) => {
+    const isLoaded = state.dramas.some((d) => d.name === rec.name);
+    const isCurrent = state.rootName === rec.name;
+    const jyCnt = Object.keys(rec.jyImportedEps || {}).length;
+    const card = document.createElement("div");
+    card.className = "history-card" + (isCurrent ? " current" : "");
+    card.innerHTML = `
+      <div class="history-head">
+        <span class="history-title">🎞️ ${escapeHtml(rec.name)} ${
+      isCurrent ? '<span class="ep-jy-tag">当前审片中</span>' : isLoaded ? '<span class="ep-count-pill">已载入后台</span>' : ""
+    }</span>
+        <span class="history-time">最近更新：${formatHistoryTime(rec.updatedAt)}</span>
+      </div>
+      <div class="history-stats">
+        <span>共 <b>${rec.totalEpisodes || 0}</b> 集</span>
+        <span>· 通过 <b style="color:var(--green-text);">${rec.approvedCount || 0}</b></span>
+        <span>· 需改 <b style="color:var(--amber-text);">${rec.needsFixCount || 0}</b></span>
+        <span>· 💬批注 <b>${rec.noteCount || 0}</b></span>
+        <span>· 🔁待重做 <b>${rec.redoPendingCount || 0}</b></span>
+        <span>· 🎬已导剪映 <b style="color:var(--green-text);">${jyCnt}</b></span>
+        ${rec.lastEpisodeName ? `<span>· 上次看到：<b>${escapeHtml(rec.lastEpisodeName)}</b></span>` : ""}
+      </div>
+      <div class="history-actions">
+        <button type="button" class="btn btn-primary btn-xs btn-resume">${isLoaded ? "▶ 切换到这部剧" : "▶ 续审"}</button>
+        <button type="button" class="btn btn-xs btn-rebind" title="重新关联或更换本地视频文件夹">${rec.hasDirHandle ? "📁 重选文件夹" : "📁 关联文件夹"}</button>
+        <button type="button" class="btn btn-xs btn-copy-hnotes">复制批注</button>
+        <button type="button" class="btn btn-red btn-xs btn-del-hist" style="margin-left:auto;">删除记录</button>
+      </div>
+    `;
+
+    card.querySelector(".btn-resume").onclick = () => resumeDramaFromHistory(rec.name, false);
+    card.querySelector(".btn-rebind").onclick = () => resumeDramaFromHistory(rec.name, true);
+    card.querySelector(".btn-copy-hnotes").onclick = () => {
+      const notes = rec.notes || [];
+      if (notes.length === 0 && (!rec.redos || rec.redos.length === 0)) {
+        showToast(`「${rec.name}」暂无批注或重做记录`);
+        return;
+      }
+      const lines = [`【历史审片记录】剧目：${rec.name}`];
+      notes.forEach((n) => {
+        lines.push(`- ${n.episodeName} (${n.clipFileName || ""}) ${formatMs(n.timeMs)} ${n.tags ? `[${n.tags}] ` : ""}${n.comment || ""}`);
+      });
+      (rec.redos || []).filter((r) => !r.done).forEach((r) => {
+        lines.push(`- [重做] ${r.episodeName} (${r.clipFileName}) ${r.reason || ""}`);
+      });
+      copyTextToClipboard(lines.join("\n"), `已复制「${rec.name}」的审片记录！`);
+    };
+    card.querySelector(".btn-del-hist").onclick = async () => {
+      const hist = loadHistoryMap();
+      delete hist[rec.name];
+      saveHistoryMap(hist);
+      try {
+        localStorage.removeItem(REVIEW_KEY_PREFIX + rec.name);
+      } catch {
+        // Ignore
+      }
+      await deleteDramaDirHandle(rec.name);
+      updateHistoryUI();
+      showToast(`已删除「${rec.name}」的历史记录`);
+    };
+
+    el.historyList.appendChild(card);
+  });
+}
+
+async function resumeDramaFromHistory(dramaName, forcePick = false) {
+  const existing = state.dramas.find((d) => d.name === dramaName);
+  const rec = getSavedDramaRecord(dramaName);
+  const targetEp = rec.lastEpisodeName || "";
+
+  if (existing && !forcePick) {
+    el.historyModal.classList.remove("show");
+    await switchToDrama(existing.id, targetEp);
+    showToast(`已切换到「${dramaName}」`);
+    return;
+  }
+
+  if (typeof window.showDirectoryPicker === "function") {
+    let handle = forcePick ? null : await loadDramaDirHandle(dramaName);
+    if (handle) {
+      const granted = await ensureReadPermission(handle, true);
+      if (!granted) handle = null;
+    }
+    if (!handle) {
+      try {
+        showToast(`请选择「${dramaName}」的本地文件夹以恢复视频画面`, 3500);
+        handle = await window.showDirectoryPicker({ mode: "read" });
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+    if (handle) {
+      const dramas = await parseDirectoryHandleMulti(handle);
+      const matched = dramas.find((d) => d.name === dramaName) || dramas[0];
+      if (matched) {
+        if (matched.name !== dramaName && dramas.length === 1) {
+          // Allow matching a renamed folder back to the same history entry if user intentionally bound it
+          await saveDramaDirHandle(dramaName, handle);
+        } else {
+          await saveDramaDirHandle(matched.name, handle);
+        }
+        el.historyModal.classList.remove("show");
+        await addOrUpdateDramas([matched], { autoPlayFirst: true, preferredEpisodeName: targetEp });
+        return;
+      }
+      showToast("所选文件夹内未检测到视频文件");
+      return;
+    }
+  }
+
+  // Fallback for browsers without showDirectoryPicker
+  state.pendingHistoryResumeName = dramaName;
   el.inputRootFolder.value = "";
   el.inputRootFolder.click();
 }
@@ -846,11 +1360,13 @@ async function loadAndPlayEpisode(ep, startClipIdx = 0) {
   state.activeClipIndex = Math.max(0, Math.min(ep.clips.length - 1, startClipIdx || 0));
 
   el.emptyStage.style.display = "none";
+  renderDramaBar();
   renderEpisodeFolders();
   renderClipStrip();
   renderSubRail();
   if (state.notesOnlyCurrent) renderNotes();
   if (state.redosOnlyCurrent) renderRedos();
+  saveDramaToHistory();
 
   await playClipAtIndex(state.activeClipIndex, 0);
   hydrateEpisodeDurations(ep);
@@ -1333,12 +1849,14 @@ function renderEpisodeFolders() {
     const badgeTxt = ep.status === "approved" ? "通过" : ep.status === "needsfix" ? "需改" : "未审";
     const noteCnt = state.notes.filter((n) => n.episodeName === ep.name).length;
     const redoPendingCnt = state.redos.filter((r) => r.episodeName === ep.name && !r.done).length;
+    const jyInfo = (state.jyImportedEps || {})[ep.name];
     const allClipsDone = ep.clips.length > 0 && ep.clips.every((c) => c.status === "done");
 
     div.innerHTML = `
       <span class="ep-drag-handle" title="按住拖到左侧播放框">⋮⋮</span>
       <span class="ep-badge ${badgeCls}">${badgeTxt}</span>
       <span class="ep-name" title="${escapeHtml(ep.name)}">${escapeHtml(ep.name)}</span>
+      ${jyInfo ? `<span class="ep-jy-tag" title="已导入剪映草稿「${escapeHtml(jyInfo.draftName || "")}」">🎬</span>` : ""}
       <span class="ep-count-pill">${ep.clips.length}段${allClipsDone ? " ✓" : ""}</span>
       ${redoPendingCnt > 0 ? `<span class="ep-meta" title="待重做素材标记">🔁${redoPendingCnt}</span>` : ""}
       ${noteCnt > 0 ? `<span class="ep-meta">${noteCnt}条</span>` : ""}
@@ -1966,6 +2484,98 @@ async function exportCurrentEpisodeSrt() {
 }
 
 /* ---------------- Browser One-Click Jianying Multi-Timeline Export ---------------- */
+function getJyTargetDrama() {
+  return state.dramas.find((d) => d.id === state.jyTargetDramaId) || getActiveDrama();
+}
+
+function renderJyDramaOptions() {
+  if (!el.selJyDrama) return;
+  el.selJyDrama.innerHTML = "";
+  state.dramas.forEach((d) => {
+    const opt = document.createElement("option");
+    opt.value = d.id;
+    const eps = d.id === state.activeDramaId ? state.episodeFolders : d.episodeFolders;
+    const jyCnt = Object.keys(d.id === state.activeDramaId ? state.jyImportedEps : d.jyImportedEps || {}).length;
+    opt.textContent = `${d.name} (${eps.length}集${jyCnt > 0 ? ` · 已导${jyCnt}集` : ""})`;
+    el.selJyDrama.appendChild(opt);
+  });
+  const target = getJyTargetDrama();
+  if (target) {
+    state.jyTargetDramaId = target.id;
+    el.selJyDrama.value = target.id;
+  }
+}
+
+function applyJySelectionPreset(mode, drama = getJyTargetDrama()) {
+  state.jySelectedEpNames.clear();
+  if (!drama) {
+    renderJyEpChecklist();
+    return;
+  }
+  const eps = drama.id === state.activeDramaId ? state.episodeFolders : drama.episodeFolders || [];
+  const activeEpId = drama.id === state.activeDramaId ? state.activeEpisodeId : drama.activeEpisodeId;
+  const importedMap = (drama.id === state.activeDramaId ? state.jyImportedEps : drama.jyImportedEps) || {};
+
+  if (mode === "all") {
+    eps.forEach((e) => state.jySelectedEpNames.add(e.name));
+  } else if (mode === "current") {
+    const cur = eps.find((e) => e.id === activeEpId) || eps[0];
+    if (cur) state.jySelectedEpNames.add(cur.name);
+  } else if (mode === "approved") {
+    eps.filter((e) => e.status === "approved").forEach((e) => state.jySelectedEpNames.add(e.name));
+  } else if (mode === "unimported") {
+    eps.filter((e) => !importedMap[e.name]).forEach((e) => state.jySelectedEpNames.add(e.name));
+  }
+  renderJyEpChecklist();
+}
+
+function renderJyEpChecklist() {
+  if (!el.jyEpChecklist) return;
+  const drama = getJyTargetDrama();
+  el.jyEpChecklist.innerHTML = "";
+  if (!drama) {
+    el.jySelectedCount.textContent = "已选 0 集";
+    return;
+  }
+
+  const eps = drama.id === state.activeDramaId ? state.episodeFolders : drama.episodeFolders || [];
+  const importedMap = (drama.id === state.activeDramaId ? state.jyImportedEps : drama.jyImportedEps) || {};
+  const activeEpId = drama.id === state.activeDramaId ? state.activeEpisodeId : drama.activeEpisodeId;
+
+  eps.forEach((ep, idx) => {
+    const checked = state.jySelectedEpNames.has(ep.name);
+    const jyInfo = importedMap[ep.name];
+    const badgeCls =
+      ep.status === "approved" ? "st-approved" : ep.status === "needsfix" ? "st-needsfix" : "st-unreviewed";
+    const badgeTxt = ep.status === "approved" ? "通过" : ep.status === "needsfix" ? "需改" : "未审";
+
+    const row = document.createElement("label");
+    row.className = "jy-ep-item";
+    row.innerHTML = `
+      <input type="checkbox" ${checked ? "checked" : ""} />
+      <span class="jy-ep-name" title="${escapeHtml(ep.name)}">${idx + 1}. ${escapeHtml(ep.name)}${
+      ep.id === activeEpId ? "（当前播放）" : ""
+    }</span>
+      <span class="jy-ep-pill ${badgeCls}">${badgeTxt}</span>
+      <span class="ep-count-pill">${ep.clips.length}段</span>
+      ${
+        jyInfo
+          ? `<span class="ep-jy-tag" title="上次已导入草稿：${escapeHtml(jyInfo.draftName || "")}">🎬 已导</span>`
+          : ""
+      }
+    `;
+    const cb = row.querySelector("input");
+    cb.addEventListener("change", () => {
+      if (cb.checked) state.jySelectedEpNames.add(ep.name);
+      else state.jySelectedEpNames.delete(ep.name);
+      el.jySelectedCount.textContent = `已选 ${state.jySelectedEpNames.size} 集`;
+    });
+    el.jyEpChecklist.appendChild(row);
+  });
+
+  el.jySelectedCount.textContent = `已选 ${state.jySelectedEpNames.size} 集`;
+}
+
 function updateJyModeHint() {
   const typedName = (el.txtJyDraftName.value || "").trim();
   const matched = state.jyExistingDrafts.find(
@@ -2036,6 +2646,21 @@ async function pickJianyingDirectory() {
     await saveDraftRootHandle(handle);
     el.jyDirStatus.textContent = `已授权目录：${handle.name}`;
     el.jyDirStatus.style.color = "var(--green-text)";
+    const importedAt = Date.now();
+    if (targetDrama) {
+      targetDrama.jyImportedEps = targetDrama.jyImportedEps || {};
+      targetEps.forEach((ep) => {
+        targetDrama.jyImportedEps[ep.name] = { draftName: res.draftName, importedAt };
+      });
+      if (targetDrama.id === state.activeDramaId) {
+        state.jyImportedEps = targetDrama.jyImportedEps;
+      }
+      saveDramaToHistory(targetDrama);
+      renderEpisodeFolders();
+      renderDramaBar();
+      renderJyEpChecklist();
+    }
+
     await refreshJianyingDrafts();
     return true;
   } catch (err) {
@@ -2052,10 +2677,16 @@ async function openJianyingModal() {
     return;
   }
 
+  syncActiveDramaToStore();
   el.jyResultBox.textContent = "";
-  const activeEp = getActiveEpisode();
-  const baseName = (state.rootName || activeEp?.name || "短剧审片草稿").replace(/[\\/:*?"<>|]/g, "_");
+  const activeDrama = getActiveDrama();
+  state.jyTargetDramaId = activeDrama ? activeDrama.id : "";
+  renderJyDramaOptions();
+
+  const drama = getJyTargetDrama();
+  const baseName = ((drama ? drama.name : state.rootName) || "短剧审片草稿").replace(/[\\/:*?"<>|]/g, "_");
   el.txtJyDraftName.value = `${baseName}_审片草稿`;
+  applyJySelectionPreset("current", drama);
 
   try {
     const savedPath = localStorage.getItem(JY_ROOT_PATH_KEY) || "";
@@ -2092,6 +2723,21 @@ async function openJianyingModal() {
   if (state.jyRootHandle) {
     el.jyDirStatus.textContent = `已授权目录：${state.jyRootHandle.name}`;
     el.jyDirStatus.style.color = "var(--green-text)";
+    const importedAt = Date.now();
+    if (targetDrama) {
+      targetDrama.jyImportedEps = targetDrama.jyImportedEps || {};
+      targetEps.forEach((ep) => {
+        targetDrama.jyImportedEps[ep.name] = { draftName: res.draftName, importedAt };
+      });
+      if (targetDrama.id === state.activeDramaId) {
+        state.jyImportedEps = targetDrama.jyImportedEps;
+      }
+      saveDramaToHistory(targetDrama);
+      renderEpisodeFolders();
+      renderDramaBar();
+      renderJyEpChecklist();
+    }
+
     await refreshJianyingDrafts();
   } else {
     el.jyDirStatus.textContent = "尚未授权目录（点击左侧按钮选一次 JianyingPro Drafts）";
@@ -2123,24 +2769,16 @@ async function startJianyingExport() {
   }
 
   const draftName = (el.txtJyDraftName.value || "").trim() || "短剧审片草稿";
-  const scope = el.selJyScope.value || "current";
-  let targetEps = [];
-
-  if (scope === "current") {
-    const active = getActiveEpisode();
-    if (!active) {
-      showToast("当前没有正在播放的剧集");
-      return;
-    }
-    targetEps = [active];
-  } else if (scope === "approved") {
-    targetEps = state.episodeFolders.filter((e) => e.status === "approved");
-    if (targetEps.length === 0) {
-      showToast("目前没有已标记「通过」的剧集");
-      return;
-    }
-  } else {
-    targetEps = state.episodeFolders.slice();
+  const targetDrama = getJyTargetDrama();
+  const dramaEps = targetDrama
+    ? targetDrama.id === state.activeDramaId
+      ? state.episodeFolders
+      : targetDrama.episodeFolders
+    : [];
+  const targetEps = dramaEps.filter((e) => state.jySelectedEpNames.has(e.name));
+  if (targetEps.length === 0) {
+    showToast("请至少勾选 1 个要导入的集数");
+    return;
   }
 
   el.btnStartJyExport.disabled = true;
@@ -2200,6 +2838,21 @@ async function startJianyingExport() {
     el.jyResultBox.innerHTML = isAppended
       ? `✅ 已成功往剪映草稿「<b>${escapeHtml(res.draftName)}</b>」追加 <b>${res.addedTimelineCount}</b> 条新时间线！<br />草稿内现有时间线总数：<b>${res.timelineCount}</b> 条（本次共写入 ${res.totalClips} 段视频、${res.totalCues} 句译文字幕）。<br />打开剪映（如开着请先退回首页重进），即可在同一草稿顶部切换各集时间线！${pathTip}`
       : `✅ 已成功创建剪映草稿「<b>${escapeHtml(res.draftName)}</b>」！<br />共生成 <b>${res.timelineCount}</b> 条独立时间线（${res.totalClips} 段视频、${res.totalCues} 句译文字幕）。<br />下次导入下一集时选同一草稿即可自动追加时间线！${pathTip}`;
+
+    const importedAt = Date.now();
+    if (targetDrama) {
+      targetDrama.jyImportedEps = targetDrama.jyImportedEps || {};
+      targetEps.forEach((ep) => {
+        targetDrama.jyImportedEps[ep.name] = { draftName: res.draftName, importedAt };
+      });
+      if (targetDrama.id === state.activeDramaId) {
+        state.jyImportedEps = targetDrama.jyImportedEps;
+      }
+      saveDramaToHistory(targetDrama);
+      renderEpisodeFolders();
+      renderDramaBar();
+      renderJyEpChecklist();
+    }
 
     await refreshJianyingDrafts();
     showToast(
@@ -2290,14 +2943,8 @@ function bindDragAndDrop() {
     el.dropOverlay.classList.remove("show");
 
     const droppedOnPlayer = Boolean(e.target && el.videoWrap.contains(e.target));
-    const episodes = await parseDroppedItems(e.dataTransfer);
-
-    let rootHint = "";
-    const firstRel = episodes[0]?.clips[0]?.relPath || "";
-    if (firstRel.includes("/")) {
-      rootHint = firstRel.split("/")[0];
-    }
-    applyLoadedEpisodes(episodes, rootHint, droppedOnPlayer);
+    const dramas = await parseDroppedItemsMulti(e.dataTransfer);
+    await addOrUpdateDramas(dramas, { autoPlayFirst: droppedOnPlayer || dramas.length === 1 });
   });
 }
 
@@ -2314,22 +2961,53 @@ function bindEvents() {
     el.inputFiles.click();
   };
 
-  el.inputRootFolder.addEventListener("change", () => {
+  el.inputRootFolder.addEventListener("change", async () => {
     if (el.inputRootFolder.files && el.inputRootFolder.files.length > 0) {
-      const episodes = parseFileList(el.inputRootFolder.files);
-      const firstRel = el.inputRootFolder.files[0].webkitRelativePath || "";
-      const rootHint = firstRel.includes("/") ? firstRel.split("/")[0] : "";
-      applyLoadedEpisodes(episodes, rootHint, false);
+      const dramas = parseFileListMulti(el.inputRootFolder.files);
+      const resumeName = state.pendingHistoryResumeName;
+      state.pendingHistoryResumeName = "";
+      let preferredEp = "";
+      if (resumeName) {
+        el.historyModal.classList.remove("show");
+        preferredEp = getSavedDramaRecord(resumeName).lastEpisodeName || "";
+      }
+      await addOrUpdateDramas(dramas, {
+        autoPlayFirst: dramas.length === 1 || Boolean(resumeName),
+        preferredEpisodeName: preferredEp
+      });
       el.inputRootFolder.value = "";
     }
   });
 
-  el.inputFiles.addEventListener("change", () => {
+  el.inputFiles.addEventListener("change", async () => {
     if (el.inputFiles.files && el.inputFiles.files.length > 0) {
-      const episodes = parseFileList(el.inputFiles.files);
-      applyLoadedEpisodes(episodes, "单集片段", true);
+      const firstName = el.inputFiles.files[0].name.replace(/\.[^.]+$/, "");
+      const dramas = parseFileListMulti(el.inputFiles.files, `单集片段_${firstName}`);
+      await addOrUpdateDramas(dramas, { autoPlayFirst: true });
       el.inputFiles.value = "";
     }
+  });
+
+  el.btnOpenHistory.addEventListener("click", openHistoryModal);
+  el.btnCloseHistoryModal.addEventListener("click", () => el.historyModal.classList.remove("show"));
+  el.historyModal.addEventListener("click", (e) => {
+    if (e.target === el.historyModal) el.historyModal.classList.remove("show");
+  });
+  el.btnClearAllHistory.addEventListener("click", async () => {
+    const items = getSortedHistoryList();
+    if (items.length === 0) return;
+    if (!window.confirm(`确定要清空全部 ${items.length} 部剧的历史审片记录吗？（不会删除你硬盘里的视频文件）`)) return;
+    for (const rec of items) {
+      try {
+        localStorage.removeItem(REVIEW_KEY_PREFIX + rec.name);
+      } catch {
+        // Ignore
+      }
+      await deleteDramaDirHandle(rec.name);
+    }
+    saveHistoryMap({});
+    updateHistoryUI();
+    showToast("已清空全部历史审片记录");
   });
 
   el.inputAppendClips.addEventListener("change", () => {
@@ -2442,6 +3120,7 @@ function bindEvents() {
     renderEpisodeFolders();
     persistReview();
     const curIdx = state.episodeFolders.findIndex((x) => x.id === ep.id);
+    renderDramaBar();
     if (curIdx >= 0 && curIdx + 1 < state.episodeFolders.length) {
       loadAndPlayEpisode(state.episodeFolders[curIdx + 1], 0);
     } else {
@@ -2454,6 +3133,7 @@ function bindEvents() {
     if (!ep) return;
     ep.status = "needsfix";
     renderEpisodeFolders();
+    renderDramaBar();
     persistReview();
     showToast(`「${ep.name}」已标记需修改`);
   });
@@ -2463,6 +3143,7 @@ function bindEvents() {
     if (!ep) return;
     ep.status = "unreviewed";
     renderEpisodeFolders();
+    renderDramaBar();
     persistReview();
   });
 
@@ -2550,6 +3231,23 @@ function bindEvents() {
   });
   el.btnPickJyDir.addEventListener("click", pickJianyingDirectory);
   el.btnRefreshJyDrafts.addEventListener("click", refreshJianyingDrafts);
+  el.selJyDrama.addEventListener("change", () => {
+    state.jyTargetDramaId = el.selJyDrama.value;
+    const d = getJyTargetDrama();
+    const baseName = ((d ? d.name : state.rootName) || "短剧审片草稿").replace(/[\\/:*?"<>|]/g, "_");
+    el.txtJyDraftName.value = `${baseName}_审片草稿`;
+    const matched = state.jyExistingDrafts.find(
+      (x) => x.name.toLowerCase() === el.txtJyDraftName.value.toLowerCase()
+    );
+    el.selJyExistingDraft.value = matched ? matched.name : "";
+    applyJySelectionPreset("current", d);
+    updateJyModeHint();
+  });
+  el.btnJySelAll.addEventListener("click", () => applyJySelectionPreset("all"));
+  el.btnJySelCurrent.addEventListener("click", () => applyJySelectionPreset("current"));
+  el.btnJySelApproved.addEventListener("click", () => applyJySelectionPreset("approved"));
+  el.btnJySelUnimported.addEventListener("click", () => applyJySelectionPreset("unimported"));
+  el.btnJySelNone.addEventListener("click", () => applyJySelectionPreset("none"));
   el.selJyExistingDraft.addEventListener("change", () => {
     if (el.selJyExistingDraft.value) {
       el.txtJyDraftName.value = el.selJyExistingDraft.value;
@@ -2642,6 +3340,8 @@ function init() {
   renderEpisodeFolders();
   renderNotes();
   renderRedos();
+  renderDramaBar();
+  updateHistoryUI();
   bindDragAndDrop();
   bindEvents();
   requestAnimationFrame(tickLoop);

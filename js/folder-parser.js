@@ -259,3 +259,166 @@ export async function parseDroppedItems(dataTransfer) {
 
   return buildEpisodeTree(collected);
 }
+
+/**
+ * Automatically split entries into 1 or multiple dramas depending on folder depth:
+ * - Multiple top-level folders dropped together each with episode subfolders -> multi-drama
+ * - One super-root folder containing >=2 drama subfolders that themselves have episode subfolders -> multi-drama
+ * - Standard single drama folder (剧名/第1集/01.mp4) or flat clips -> 1 drama
+ *
+ * @param {Array<{ file: File, relPath: string }>} entries
+ * @param {string} rootNameHint
+ * @returns {Array<{ name: string, episodes: Array, dirHandle?: FileSystemDirectoryHandle | null }>}
+ */
+export function buildDramaBatches(entries, rootNameHint = "") {
+  const cleanItems = [];
+  for (const item of entries || []) {
+    const rel = (item.relPath || item.file?.name || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    const parts = rel.split("/").filter(Boolean);
+    if (parts.length === 0 || isPathIgnored(parts)) continue;
+    const fileName = parts[parts.length - 1];
+    if (fileName.startsWith("._") || fileName.startsWith(".")) continue;
+    const ext = getExt(fileName);
+    if (!VIDEO_EXTS.has(ext) && !SUB_EXTS.has(ext)) continue;
+    cleanItems.push({ file: item.file, relPath: rel, parts, isVideo: VIDEO_EXTS.has(ext) });
+  }
+
+  const videoItems = cleanItems.filter((x) => x.isVideo);
+  if (videoItems.length === 0) return [];
+
+  const topDirs = new Set(videoItems.filter((x) => x.parts.length >= 2).map((x) => x.parts[0]));
+
+  // Case A: Multiple top-level drama folders dropped together (each containing episode subfolders)
+  if (topDirs.size >= 2 && videoItems.some((x) => x.parts.length >= 3)) {
+    const byDrama = new Map();
+    for (const item of cleanItems) {
+      const dramaName = item.parts.length >= 2 ? item.parts[0] : rootNameHint || "默认剧集";
+      const subRel = item.parts.length >= 3 ? item.parts.slice(1).join("/") : item.relPath;
+      if (!byDrama.has(dramaName)) byDrama.set(dramaName, []);
+      byDrama.get(dramaName).push({ file: item.file, relPath: subRel });
+    }
+    const dramas = [];
+    for (const [name, list] of byDrama.entries()) {
+      const episodes = buildEpisodeTree(list);
+      if (episodes.length > 0) dramas.push({ name, episodes, dirHandle: null });
+    }
+    dramas.sort((a, b) => naturalCompare(a.name, b.name));
+    return dramas;
+  }
+
+  // Case B: Super-root folder containing >=2 drama subfolders (e.g. 总目录/剧A/第1集/01.mp4)
+  if (topDirs.size === 1) {
+    const secondDirs = new Set(videoItems.filter((x) => x.parts.length >= 4).map((x) => x.parts[1]));
+    if (secondDirs.size >= 2) {
+      const byDrama = new Map();
+      for (const item of cleanItems) {
+        const dramaName = item.parts.length >= 3 ? item.parts[1] : item.parts[0];
+        const subRel = item.parts.length >= 4 ? item.parts.slice(2).join("/") : item.parts.slice(1).join("/");
+        if (!byDrama.has(dramaName)) byDrama.set(dramaName, []);
+        byDrama.get(dramaName).push({ file: item.file, relPath: subRel || item.file.name });
+      }
+      const dramas = [];
+      for (const [name, list] of byDrama.entries()) {
+        const episodes = buildEpisodeTree(list);
+        if (episodes.length > 0) dramas.push({ name, episodes, dirHandle: null });
+      }
+      dramas.sort((a, b) => naturalCompare(a.name, b.name));
+      return dramas;
+    }
+  }
+
+  // Case C: Single drama
+  const episodes = buildEpisodeTree(cleanItems.map((x) => ({ file: x.file, relPath: x.relPath })));
+  if (episodes.length === 0) return [];
+  const onlyTop = topDirs.size === 1 ? Array.from(topDirs)[0] : "";
+  const dramaName =
+    rootNameHint || onlyTop || (episodes.length === 1 ? episodes[0].name : "默认剧集");
+  return [{ name: dramaName, episodes, dirHandle: null }];
+}
+
+export async function parseDirectoryHandleMulti(dirHandle) {
+  const entries = [];
+  const childHandles = new Map();
+
+  async function walk(handle, prefix, depth) {
+    for await (const [name, child] of handle.entries()) {
+      if (child.kind === "directory") {
+        if (IGNORED_DIRS.has(name.toLowerCase())) continue;
+        if (depth === 0) childHandles.set(name, child);
+        await walk(child, `${prefix}${name}/`, depth + 1);
+      } else if (child.kind === "file") {
+        const file = await child.getFile();
+        entries.push({ file, relPath: `${prefix}${name}` });
+      }
+    }
+  }
+
+  await walk(dirHandle, `${dirHandle.name}/`, 0);
+  const dramas = buildDramaBatches(entries, dirHandle.name);
+  if (dramas.length === 1) {
+    dramas[0].dirHandle = dirHandle;
+  } else {
+    for (const d of dramas) {
+      d.dirHandle = childHandles.get(d.name) || null;
+    }
+  }
+  return dramas;
+}
+
+export function parseFileListMulti(fileList, rootNameHint = "") {
+  const entries = [];
+  for (const file of Array.from(fileList || [])) {
+    entries.push({
+      file,
+      relPath: file.webkitRelativePath || file.name
+    });
+  }
+  return buildDramaBatches(entries, rootNameHint);
+}
+
+export async function parseDroppedItemsMulti(dataTransfer) {
+  const items = Array.from(dataTransfer?.items || []);
+  const entryList = items
+    .map((item) => (typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null))
+    .filter(Boolean);
+
+  if (entryList.length === 0) {
+    return buildDramaBatches(
+      Array.from(dataTransfer?.files || []).map((f) => ({ file: f, relPath: f.name })),
+      ""
+    );
+  }
+
+  const collected = [];
+  let rootHint = "";
+  if (entryList.length === 1 && entryList[0].isDirectory) {
+    rootHint = entryList[0].name;
+  }
+
+  async function readEntry(entry, prefix) {
+    if (entry.isFile) {
+      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      collected.push({ file, relPath: `${prefix}${entry.name}` });
+      return;
+    }
+    if (entry.isDirectory) {
+      if (IGNORED_DIRS.has(entry.name.toLowerCase())) return;
+      const reader = entry.createReader();
+      const children = [];
+      while (true) {
+        const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        if (!batch || batch.length === 0) break;
+        children.push(...batch);
+      }
+      for (const child of children) {
+        await readEntry(child, `${prefix}${entry.name}/`);
+      }
+    }
+  }
+
+  for (const entry of entryList) {
+    await readEntry(entry, "");
+  }
+
+  return buildDramaBatches(collected, rootHint);
+}

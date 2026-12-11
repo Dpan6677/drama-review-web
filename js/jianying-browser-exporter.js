@@ -94,6 +94,67 @@ export async function ensureReadWritePermission(dirHandle, interactive = false) 
   }
 }
 
+export async function ensureReadPermission(dirHandle, interactive = false) {
+  if (!dirHandle) return false;
+  try {
+    const opts = { mode: "read" };
+    if ((await dirHandle.queryPermission(opts)) === "granted") return true;
+    if (!interactive) return false;
+    return (await dirHandle.requestPermission(opts)) === "granted";
+  } catch {
+    return false;
+  }
+}
+
+export async function saveDramaDirHandle(dramaName, dirHandle) {
+  if (!dramaName || !dirHandle) return;
+  try {
+    const db = await openHandleDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).put(dirHandle, `drama::${dramaName}`);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore persistence failures
+  }
+}
+
+export async function loadDramaDirHandle(dramaName) {
+  if (!dramaName) return null;
+  try {
+    const db = await openHandleDb();
+    const handle = await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const req = tx.objectStore(STORE_NAME).get(`drama::${dramaName}`);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return handle;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteDramaDirHandle(dramaName) {
+  if (!dramaName) return;
+  try {
+    const db = await openHandleDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).delete(`drama::${dramaName}`);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore delete failures
+  }
+}
+
 /* ---------------- File System Access Helpers ---------------- */
 async function getDirSafe(parent, name) {
   try {
