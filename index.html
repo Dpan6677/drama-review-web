@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=6" />
+  <link rel="stylesheet" href="./styles.css?v=7" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -178,7 +178,12 @@
         </div>
 
         <!-- Active episode clip sequence strip -->
-        <div class="clip-strip" id="clipStrip"></div>
+        <div class="clip-strip-bar" id="clipStripBar">
+          <button type="button" class="clip-scroll-btn" id="btnClipScrollLeft" title="向左滑动查看更多片段（也支持鼠标滚轮直接左右滑）" aria-label="向左滑动">◀</button>
+          <div class="clip-strip" id="clipStrip"></div>
+          <button type="button" class="clip-scroll-btn" id="btnClipScrollRight" title="向右滑动查看更多片段（也支持鼠标滚轮直接左右滑）" aria-label="向右滑动">▶</button>
+          <div class="clip-strip-tools" id="clipStripTools"></div>
+        </div>
 
         <!-- Controls Strip -->
         <div class="sub-controls">
@@ -405,6 +410,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=6"></script>
+  <script type="module" src="./js/app.js?v=7"></script>
 </body>
 </html>

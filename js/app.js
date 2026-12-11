@@ -100,7 +100,11 @@ const el = {
   subZh: $("subZh"),
   subOrig: $("subOrig"),
 
+  clipStripBar: $("clipStripBar"),
+  btnClipScrollLeft: $("btnClipScrollLeft"),
   clipStrip: $("clipStrip"),
+  btnClipScrollRight: $("btnClipScrollRight"),
+  clipStripTools: $("clipStripTools"),
   epTimelineInfo: $("epTimelineInfo"),
   transProgress: $("transProgress"),
   rngFontSize: $("rngFontSize"),
@@ -593,7 +597,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=6", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=7", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1851,16 +1855,26 @@ function appendClipsToActiveEpisode(fileList) {
   showToast(`已向「${ep.name}」追加 ${added.length} 个片段`);
 }
 
+function updateClipScrollButtons() {
+  if (!el.clipStrip || !el.btnClipScrollLeft || !el.btnClipScrollRight) return;
+  const maxScroll = Math.max(0, el.clipStrip.scrollWidth - el.clipStrip.clientWidth);
+  el.btnClipScrollLeft.disabled = el.clipStrip.scrollLeft <= 2;
+  el.btnClipScrollRight.disabled = maxScroll <= 2 || el.clipStrip.scrollLeft >= maxScroll - 2;
+}
+
 function renderClipStrip() {
   const ep = getActiveEpisode();
   if (!ep || ep.clips.length === 0) {
-    el.clipStrip.classList.remove("show");
+    if (el.clipStripBar) el.clipStripBar.classList.remove("show");
     el.clipStrip.innerHTML = "";
+    if (el.clipStripTools) el.clipStripTools.innerHTML = "";
+    updateClipScrollButtons();
     return;
   }
 
-  el.clipStrip.classList.add("show");
+  if (el.clipStripBar) el.clipStripBar.classList.add("show");
   el.clipStrip.innerHTML = "";
+  if (el.clipStripTools) el.clipStripTools.innerHTML = "";
 
   ep.clips.forEach((c, idx) => {
     const clipRedoCnt = state.redos.filter(
@@ -1951,8 +1965,7 @@ function renderClipStrip() {
     el.clipStrip.appendChild(pill);
   });
 
-  const toolsWrap = document.createElement("div");
-  toolsWrap.className = "clip-strip-tools";
+  const toolsWrap = el.clipStripTools || el.clipStrip;
 
   const addBtn = document.createElement("button");
   addBtn.type = "button";
@@ -1976,7 +1989,13 @@ function renderClipStrip() {
     toolsWrap.appendChild(undoBtn);
   }
 
-  el.clipStrip.appendChild(toolsWrap);
+  requestAnimationFrame(() => {
+    const activePill = el.clipStrip.querySelector(".clip-pill.active");
+    if (activePill) {
+      activePill.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    }
+    updateClipScrollButtons();
+  });
 }
 
 /* ---------------- Episode Folder Sidebar ---------------- */
@@ -3465,6 +3484,71 @@ function bindEvents() {
       showToast(`「${ep.name}」全部 ${ep.clips.length} 个片段已播放完毕！`);
     }
   });
+
+  if (el.clipStripBar) {
+    el.clipStripBar.addEventListener(
+      "wheel",
+      (e) => {
+        if (el.clipStrip.scrollWidth <= el.clipStrip.clientWidth) return;
+        const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+        if (delta !== 0) {
+          e.preventDefault();
+          el.clipStrip.style.scrollBehavior = "auto";
+          el.clipStrip.scrollLeft += delta * 1.15;
+          el.clipStrip.style.scrollBehavior = "smooth";
+          updateClipScrollButtons();
+        }
+      },
+      { passive: false }
+    );
+  }
+  if (el.dramaBar) {
+    el.dramaBar.addEventListener(
+      "wheel",
+      (e) => {
+        if (el.dramaBar.scrollWidth <= el.dramaBar.clientWidth) return;
+        const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+        if (delta !== 0) {
+          e.preventDefault();
+          el.dramaBar.scrollLeft += delta * 1.15;
+        }
+      },
+      { passive: false }
+    );
+  }
+  const bindHoldScrollBtn = (btn, dir) => {
+    if (!btn) return;
+    let holdTimer = null;
+    let holdInterval = null;
+    const stopHold = () => {
+      clearTimeout(holdTimer);
+      clearInterval(holdInterval);
+      holdTimer = null;
+      holdInterval = null;
+    };
+    btn.addEventListener("click", () => {
+      const step = Math.max(240, Math.round(el.clipStrip.clientWidth * 0.6));
+      el.clipStrip.scrollBy({ left: dir * step, behavior: "smooth" });
+    });
+    btn.addEventListener("pointerdown", () => {
+      stopHold();
+      holdTimer = setTimeout(() => {
+        holdInterval = setInterval(() => {
+          el.clipStrip.style.scrollBehavior = "auto";
+          el.clipStrip.scrollLeft += dir * 18;
+          el.clipStrip.style.scrollBehavior = "smooth";
+          updateClipScrollButtons();
+        }, 16);
+      }, 260);
+    });
+    btn.addEventListener("pointerup", stopHold);
+    btn.addEventListener("pointerleave", stopHold);
+    btn.addEventListener("pointercancel", stopHold);
+  };
+  bindHoldScrollBtn(el.btnClipScrollLeft, -1);
+  bindHoldScrollBtn(el.btnClipScrollRight, 1);
+  el.clipStrip.addEventListener("scroll", updateClipScrollButtons);
+  window.addEventListener("resize", updateClipScrollButtons);
 
   window.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
