@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=10" />
+  <link rel="stylesheet" href="./styles.css?v=11" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -104,11 +104,17 @@
       </div>
 
       <div class="spacer"></div>
-      <select id="selTheme" title="切换界面视觉风格">
+      <select id="selTheme" title="切换界面视觉风格（共 10 款主题）">
         <option value="ocean" selected>🌊 深海流光</option>
         <option value="matcha">🍵 护眼抹茶</option>
         <option value="peach">🍑 奶油蜜桃</option>
         <option value="cocoa">🌙 暖夜可可</option>
+        <option value="sakura">🌸 樱花奶昔</option>
+        <option value="lavender">💜 薰衣草雾</option>
+        <option value="nordic">❄️ 北欧极简</option>
+        <option value="cyber">⚡ 赛博霓虹</option>
+        <option value="cinema">🎬 黑金影院</option>
+        <option value="forest">🌲 暗夜森林</option>
       </select>
       <button class="btn btn-sm" id="btnToggleSubRail">隐藏字幕栏</button>
       <button class="btn btn-sm" id="btnRetranslateClip" title="仅重新识别并翻译当前播放的这一片段（不影响本集其他片段）">重译当前段</button>
@@ -418,6 +424,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=10"></script>
+  <script type="module" src="./js/app.js?v=11"></script>
 </body>
 </html>

@@ -28,7 +28,7 @@ const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
 const HISTORY_KEY = "drama_cloud_history_v1";
 const JY_ROOT_PATH_KEY = "drama_cloud_jy_root_path_v1";
-const THEMES = ["ocean", "matcha", "peach", "cocoa"];
+const THEMES = ["ocean", "matcha", "peach", "cocoa", "sakura", "lavender", "nordic", "cyber", "cinema", "forest"];
 
 const ISSUE_TAGS = [
   "翻译有误",
