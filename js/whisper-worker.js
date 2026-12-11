@@ -4,7 +4,7 @@ env.allowLocalModels = false;
 env.useBrowserCache = true;
 
 let currentModelId = null;
-let currentMirror = true;
+let currentRemoteHost = "";
 let currentDevice = null;
 let transcriber = null;
 let webgpuDisabled = false;
@@ -46,17 +46,72 @@ function makeProgressCallback() {
   };
 }
 
-async function ensureModel({ model, mirror, forceWasm = false }) {
-  const targetMirror = Boolean(mirror);
-  env.remoteHost = targetMirror ? "https://hf-mirror.com/" : "https://huggingface.co/";
+async function loadPipelineOnHost(host, model, forceWasm, progressCallback) {
+  env.remoteHost = host;
+  const tryGpu = !forceWasm && (await detectWebGpu());
+  const shortName = model.split("/").pop();
+  let pipe = null;
+  let deviceUsed = "wasm";
+
+  if (tryGpu) {
+    self.postMessage({
+      type: "status",
+      state: "loading",
+      message: `正在加载 ${shortName} (WebGPU)...`
+    });
+    try {
+      const decoderDtype = model.includes("small") ? "q8" : "fp32";
+      pipe = await pipeline("automatic-speech-recognition", model, {
+        device: "webgpu",
+        dtype: { encoder_model: "fp32", decoder_model_merged: decoderDtype },
+        progress_callback: progressCallback
+      });
+      await pipe(new Float32Array(16000), {
+        return_timestamps: false,
+        task: "transcribe",
+        condition_on_previous_text: false
+      });
+      deviceUsed = "webgpu";
+    } catch {
+      webgpuDisabled = true;
+      self.postMessage({
+        type: "status",
+        state: "loading",
+        message: "WebGPU 不可用，自动切换 WASM (q8)..."
+      });
+      pipe = null;
+    }
+  }
+
+  if (!pipe) {
+    self.postMessage({
+      type: "status",
+      state: "loading",
+      message: `正在加载 ${shortName} (WASM q8)...`
+    });
+    pipe = await pipeline("automatic-speech-recognition", model, {
+      device: "wasm",
+      dtype: { encoder_model: "q8", decoder_model_merged: "q8" },
+      progress_callback: progressCallback
+    });
+    deviceUsed = "wasm";
+  }
+
+  return { pipe, deviceUsed };
+}
+
+async function ensureModel({ model, mirror = false, forceWasm = false }) {
+  const hosts = mirror
+    ? ["https://hf-mirror.com/", "https://huggingface.co/"]
+    : ["https://huggingface.co/", "https://hf-mirror.com/"];
 
   if (
     transcriber &&
     currentModelId === model &&
-    currentMirror === targetMirror &&
-    (!forceWasm || currentDevice === "wasm")
+    (!forceWasm || currentDevice === "wasm") &&
+    (currentRemoteHost === hosts[0] || !mirror)
   ) {
-    return { model: currentModelId, device: currentDevice, mirror: currentMirror };
+    return { model: currentModelId, device: currentDevice, host: currentRemoteHost };
   }
 
   if (transcriber && typeof transcriber.dispose === "function") {
@@ -69,67 +124,42 @@ async function ensureModel({ model, mirror, forceWasm = false }) {
   transcriber = null;
 
   const progressCallback = makeProgressCallback();
-  const tryGpu = !forceWasm && (await detectWebGpu());
-  const shortName = model.split("/").pop();
+  let lastErr = null;
 
-  if (tryGpu) {
-    self.postMessage({
-      type: "status",
-      state: "loading",
-      message: `正在加载 ${shortName} (WebGPU)...`
-    });
+  for (let i = 0; i < hosts.length; i++) {
+    const host = hosts[i];
     try {
-      const decoderDtype = model.includes("small") ? "q8" : "fp32";
-      const pipe = await pipeline("automatic-speech-recognition", model, {
-        device: "webgpu",
-        dtype: { encoder_model: "fp32", decoder_model_merged: decoderDtype },
-        progress_callback: progressCallback
-      });
-      // Silent 1s warmup to initialize shaders/KV-cache cleanly
-      await pipe(new Float32Array(16000), {
-        return_timestamps: false,
-        task: "transcribe",
-        condition_on_previous_text: false
-      });
+      const { pipe, deviceUsed } = await loadPipelineOnHost(host, model, forceWasm, progressCallback);
       transcriber = pipe;
-      currentDevice = "webgpu";
-    } catch (gpuErr) {
-      webgpuDisabled = true;
+      currentDevice = deviceUsed;
+      currentModelId = model;
+      currentRemoteHost = host;
+
       self.postMessage({
         type: "status",
-        state: "loading",
-        message: "WebGPU 不可用，自动切换 WASM (q8)..."
+        state: "ready",
+        device: currentDevice,
+        model: currentModelId,
+        host: currentRemoteHost,
+        message: `AI 模型就绪 (${currentDevice.toUpperCase()})`
       });
-      transcriber = null;
+
+      return { model: currentModelId, device: currentDevice, host: currentRemoteHost };
+    } catch (err) {
+      lastErr = err;
+      if (i + 1 < hosts.length) {
+        self.postMessage({
+          type: "status",
+          state: "loading",
+          message: "当前线路受限，自动切换备用线路加载模型..."
+        });
+      }
     }
   }
 
-  if (!transcriber) {
-    self.postMessage({
-      type: "status",
-      state: "loading",
-      message: `正在加载 ${shortName} (WASM q8)...`
-    });
-    transcriber = await pipeline("automatic-speech-recognition", model, {
-      device: "wasm",
-      dtype: { encoder_model: "q8", decoder_model_merged: "q8" },
-      progress_callback: progressCallback
-    });
-    currentDevice = "wasm";
-  }
-
-  currentModelId = model;
-  currentMirror = targetMirror;
-
-  self.postMessage({
-    type: "status",
-    state: "ready",
-    device: currentDevice,
-    model: currentModelId,
-    message: `AI 模型就绪 (${currentDevice.toUpperCase()})`
-  });
-
-  return { model: currentModelId, device: currentDevice, mirror: currentMirror };
+  throw new Error(
+    `模型下载失败（所有线路均不可达，请检查网络或代理设置）${lastErr?.message ? `: ${lastErr.message}` : ""}`
+  );
 }
 
 function cleanText(raw) {

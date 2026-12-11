@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=3" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -91,8 +91,8 @@
         </select>
       </div>
 
-      <label class="chk" title="优先使用 hf-mirror 国内镜像下载 Whisper AI 模型">
-        <input type="checkbox" id="chkMirror" checked /> 国内镜像
+      <label class="chk" title="默认使用官方高速源（跨域最稳定，失败时自动切换镜像）">
+        <input type="checkbox" id="chkMirror" /> 优先镜像
       </label>
 
       <button class="btn btn-sm" id="btnPreloadModel" title="提前将浏览器本地 Whisper 模型缓存到本机">预加载 AI</button>
@@ -372,6 +372,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=3"></script>
+  <script type="module" src="./js/app.js?v=4"></script>
 </body>
 </html>

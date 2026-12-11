@@ -292,7 +292,11 @@ function loadPrefs() {
     if (p.subMode && el.selSubMode.querySelector(`option[value="${p.subMode}"]`)) {
       el.selSubMode.value = p.subMode;
     }
-    if (typeof p.mirror === "boolean") el.chkMirror.checked = p.mirror;
+    if (p.mirrorV2 === true && typeof p.mirror === "boolean") {
+      el.chkMirror.checked = p.mirror;
+    } else {
+      el.chkMirror.checked = false;
+    }
     if (typeof p.autoChain === "boolean") el.chkAutoChain.checked = p.autoChain;
     if (typeof p.jianying === "boolean") el.chkJianying.checked = p.jianying;
     if (typeof p.subAutoScroll === "boolean") el.chkSubAutoScroll.checked = p.subAutoScroll;
@@ -317,6 +321,7 @@ function savePrefs() {
         model: el.selModel.value,
         subMode: el.selSubMode.value,
         mirror: el.chkMirror.checked,
+        mirrorV2: true,
         autoChain: el.chkAutoChain.checked,
         jianying: el.chkJianying.checked,
         subAutoScroll: el.chkSubAutoScroll.checked,
@@ -411,7 +416,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=4", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -670,7 +675,10 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
   clip.promise = run()
     .catch((err) => {
       clip.status = "error";
-      clip.error = err?.message || String(err);
+      const rawMsg = err?.message || String(err);
+      clip.error = /Failed to fetch/i.test(rawMsg)
+        ? "模型或翻译网络请求失败（可点上方「预加载 AI」检查线路，或切换「优先镜像」）"
+        : rawMsg;
       if (getActiveClip() === clip) {
         el.transProgress.textContent = `处理异常：${clip.error}`;
       }
