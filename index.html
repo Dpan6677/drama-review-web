@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=5" />
+  <link rel="stylesheet" href="./styles.css?v=6" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -223,7 +223,10 @@
         <div class="side-section-episodes">
           <div class="sec-head">
             <span class="sec-title" id="epTitle">分集文件夹 (0)</span>
-            <span style="font-size:11.5px; color:var(--muted);" id="epStats"></span>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <span style="font-size:11.5px; color:var(--muted);" id="epStats"></span>
+              <button class="btn btn-xs" type="button" id="btnSyncDramaFolder" title="增量扫描当前剧集文件夹，自动关联新放入的分集或片段（保留已有字幕与调序；切回网页也会自动检测）">🔄 刷新新视频</button>
+            </div>
           </div>
           <div class="chip-row" id="epFilterRow">
             <button class="btn btn-sm btn-active" data-filter="all">全部</button>
@@ -402,6 +405,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=5"></script>
+  <script type="module" src="./js/app.js?v=6"></script>
 </body>
 </html>

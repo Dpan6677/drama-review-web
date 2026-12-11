@@ -5,7 +5,8 @@ import {
   parseDirectoryHandleMulti,
   parseFileListMulti,
   parseSrtOrVtt,
-  buildClipsFromFiles
+  buildClipsFromFiles,
+  naturalCompare
 } from "./folder-parser.js";
 import {
   isFileSystemAccessSupported,
@@ -115,6 +116,7 @@ const el = {
   sidebar: $("sidebar"),
   epTitle: $("epTitle"),
   epStats: $("epStats"),
+  btnSyncDramaFolder: $("btnSyncDramaFolder"),
   epFilterRow: $("epFilterRow"),
   epList: $("epList"),
   btnApproveEp: $("btnApproveEp"),
@@ -591,7 +593,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=5", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=6", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -978,6 +980,14 @@ function renderDramaBar() {
 
   const tools = document.createElement("div");
   tools.className = "drama-bar-tools";
+  const syncBtn = document.createElement("button");
+  syncBtn.type = "button";
+  syncBtn.className = "btn btn-xs";
+  syncBtn.textContent = "🔄 刷新新视频";
+  syncBtn.title = "增量扫描当前剧集文件夹，自动关联新放入的分集或片段";
+  syncBtn.onclick = () => syncDramaFromDirectoryHandle(getActiveDrama(), { silent: false, interactive: true });
+  tools.appendChild(syncBtn);
+
   const addMore = document.createElement("button");
   addMore.type = "button";
   addMore.className = "btn btn-xs";
@@ -1140,7 +1150,8 @@ async function addOrUpdateDramas(dramaBatches, { autoPlayFirst = false, preferre
       existing.notes = Array.isArray(saved.notes) ? saved.notes : existing.notes || [];
       existing.redos = Array.isArray(saved.redos) ? saved.redos : existing.redos || [];
       existing.jyImportedEps = saved.jyImportedEps || existing.jyImportedEps || {};
-      existing.hasDirHandle = Boolean(batch.dirHandle || existing.hasDirHandle);
+      existing.dirHandle = batch.dirHandle || existing.dirHandle || null;
+      existing.hasDirHandle = Boolean(existing.dirHandle || existing.hasDirHandle);
       existing.activeEpisodeId = episodes[0]?.id || "";
       existing.activeClipIndex = 0;
       if (existing.id === state.activeDramaId) {
@@ -1162,7 +1173,10 @@ async function addOrUpdateDramas(dramaBatches, { autoPlayFirst = false, preferre
         activeEpisodeId: "",
         activeClipIndex: -1,
         blobUrls: new Map(),
-        hasDirHandle: Boolean(batch.dirHandle)
+        dirHandle: batch.dirHandle || null,
+        hasDirHandle: Boolean(batch.dirHandle),
+        lastSyncAt: Date.now(),
+        syncInFlight: false
       };
       state.dramas.push(dramaObj);
       saveDramaToHistory(dramaObj);
@@ -1190,6 +1204,150 @@ async function addOrUpdateDramas(dramaBatches, { autoPlayFirst = false, preferre
     );
   } else if (newlyAddedNames.length > 0 && state.dramas.length > 1) {
     showToast(`已新增剧集「${newlyAddedNames[0]}」（当前共 ${state.dramas.length} 部剧可切换）`, 3600);
+  }
+}
+
+async function syncDramaFromDirectoryHandle(
+  drama = getActiveDrama(),
+  { silent = true, interactive = false } = {}
+) {
+  if (!drama || drama.syncInFlight) return;
+  const now = Date.now();
+  if (silent && now - (drama.lastSyncAt || 0) < 2500) return;
+
+  let dirHandle = drama.dirHandle || (await loadDramaDirHandle(drama.name));
+  if (!dirHandle) {
+    if (silent) return;
+    if (interactive && typeof window.showDirectoryPicker === "function") {
+      try {
+        showToast(`请选择「${drama.name}」的本地文件夹一次，之后即可自动检测新视频`, 3500);
+        const picked = await window.showDirectoryPicker({ mode: "read" });
+        dirHandle = picked;
+        drama.dirHandle = picked;
+        drama.hasDirHandle = true;
+        await saveDramaDirHandle(drama.name, picked);
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+    if (!dirHandle) {
+      showToast("请用 Chrome / Edge 点击「+ 导入剧集文件夹」打开后，才能自动扫描新增视频", 3800);
+      return;
+    }
+  }
+
+  const permitted = await ensureReadPermission(dirHandle, interactive);
+  if (!permitted) {
+    if (!silent) showToast("需要本地文件夹读取权限才能扫描新视频");
+    return;
+  }
+  drama.dirHandle = dirHandle;
+  drama.hasDirHandle = true;
+  drama.syncInFlight = true;
+  drama.lastSyncAt = Date.now();
+
+  if (!silent && el.btnSyncDramaFolder) {
+    el.btnSyncDramaFolder.disabled = true;
+    el.btnSyncDramaFolder.textContent = "扫描中...";
+  }
+
+  try {
+    const batches = await parseDirectoryHandleMulti(dirHandle);
+    const batch = batches.find((b) => b.name === drama.name) || batches[0];
+    if (!batch || !Array.isArray(batch.episodes)) {
+      if (!silent) showToast(`「${drama.name}」文件夹内未发现新视频`);
+      return;
+    }
+
+    if (drama.id === state.activeDramaId) syncActiveDramaToStore();
+    const eps = drama.episodeFolders || [];
+    const existingEpMap = new Map(eps.map((e) => [e.name, e]));
+    const saved = getSavedDramaRecord(drama.name);
+
+    const addedEpisodes = [];
+    const addedClips = [];
+    let updatedSubs = 0;
+
+    for (const scannedEp of batch.episodes) {
+      const existingEp = existingEpMap.get(scannedEp.name);
+      if (!existingEp) {
+        const newEp = {
+          ...scannedEp,
+          status: (saved.statuses && saved.statuses[scannedEp.name]) || "unreviewed",
+          removedClips: []
+        };
+        eps.push(newEp);
+        existingEpMap.set(newEp.name, newEp);
+        addedEpisodes.push(newEp.name);
+      } else {
+        const knownNames = new Set([
+          ...(existingEp.clips || []).map((c) => c.name),
+          ...((existingEp.removedClips || []).map((r) => r.clip?.name).filter(Boolean))
+        ]);
+        const clipByName = new Map((existingEp.clips || []).map((c) => [c.name, c]));
+
+        for (const sc of scannedEp.clips || []) {
+          const exClip = clipByName.get(sc.name);
+          if (exClip) {
+            if (!exClip.subFile && sc.subFile) {
+              exClip.subFile = sc.subFile;
+              updatedSubs++;
+            }
+          } else if (!knownNames.has(sc.name)) {
+            existingEp.clips.push(sc);
+            knownNames.add(sc.name);
+            addedClips.push({ epId: existingEp.id, epName: existingEp.name, clipName: sc.name });
+          }
+        }
+      }
+    }
+
+    if (addedEpisodes.length > 0) {
+      eps.sort((a, b) => naturalCompare(a.name, b.name));
+    }
+
+    if (addedEpisodes.length > 0 || addedClips.length > 0 || updatedSubs > 0) {
+      saveDramaToHistory(drama);
+      if (drama.id === state.activeDramaId) {
+        state.episodeFolders = eps;
+        renderDramaBar();
+        renderEpisodeFolders();
+        renderClipStrip();
+        renderSubRail();
+        updateTimelineStrip();
+        if (el.jianyingModal && el.jianyingModal.classList.contains("show")) {
+          renderJyDramaOptions();
+          renderJyEpChecklist();
+        }
+        const activeEp = getActiveEpisode();
+        if (activeEp && addedClips.some((c) => c.epId === activeEp.id)) {
+          hydrateEpisodeDurations(activeEp);
+          if (!state.pipelineRunning) {
+            startEpisodePipeline(activeEp);
+          }
+        }
+      } else {
+        renderDramaBar();
+      }
+
+      const parts = [];
+      if (addedEpisodes.length > 0) parts.push(`${addedEpisodes.length} 个新分集`);
+      if (addedClips.length > 0) parts.push(`${addedClips.length} 个新片段`);
+      if (updatedSubs > 0) parts.push(`${updatedSubs} 个外挂字幕`);
+      showToast(`🔄 检测到「${drama.name}」新增 ${parts.join("、")}，已自动关联（保留原字幕）！`, 4200);
+    } else if (!silent) {
+      showToast(`✓ 已扫描「${drama.name}」，暂无新增视频`);
+    }
+  } catch (err) {
+    if (!silent) {
+      showToast(`扫描失败：${err?.message || err}`, 3600);
+    }
+  } finally {
+    drama.syncInFlight = false;
+    if (!silent && el.btnSyncDramaFolder) {
+      el.btnSyncDramaFolder.disabled = false;
+      el.btnSyncDramaFolder.textContent = "🔄 刷新新视频";
+    }
   }
 }
 
@@ -3268,6 +3426,22 @@ function bindEvents() {
     }
   });
   el.btnStartJyExport.addEventListener("click", startJianyingExport);
+  if (el.btnSyncDramaFolder) {
+    el.btnSyncDramaFolder.addEventListener("click", () => {
+      syncDramaFromDirectoryHandle(getActiveDrama(), { silent: false, interactive: true });
+    });
+  }
+
+  window.addEventListener("focus", () => {
+    const d = getActiveDrama();
+    if (d) syncDramaFromDirectoryHandle(d, { silent: true, interactive: false });
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      const d = getActiveDrama();
+      if (d) syncDramaFromDirectoryHandle(d, { silent: true, interactive: false });
+    }
+  });
 
   el.player.addEventListener("timeupdate", () => {
     updateSubtitleOverlay();
