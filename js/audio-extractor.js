@@ -93,20 +93,12 @@ export async function extractAudio16kMono(file, { vocalEnhance = true } = {}) {
     presence.type = "peaking";
     presence.frequency.value = 2200;
     presence.Q.value = 1.0;
-    presence.gain.value = 3.5;
-
-    const compressor = offlineCtx.createDynamicsCompressor();
-    compressor.threshold.value = -24;
-    compressor.knee.value = 12;
-    compressor.ratio.value = 3;
-    compressor.attack.value = 0.005;
-    compressor.release.value = 0.12;
+    presence.gain.value = 3.0;
 
     src.connect(highpass);
     highpass.connect(lowpass);
     lowpass.connect(presence);
-    presence.connect(compressor);
-    compressor.connect(offlineCtx.destination);
+    presence.connect(offlineCtx.destination);
   } else {
     src.connect(offlineCtx.destination);
   }

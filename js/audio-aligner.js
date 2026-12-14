@@ -1,7 +1,8 @@
 /**
- * Waveform voice-onset subtitle aligner for Whisper segments.
- * Trims leading silence / low-frequency BGM rumble before speech begins
- * and trims excessive trailing silence so subtitles appear in sync with voice.
+ * Bidirectional waveform voice-onset subtitle aligner for Whisper segments.
+ * Fixes BOTH early cues (trims leading silence/BGM rumble) AND late cues
+ * (pulls start back to true voice onset after a preceding silence gap),
+ * without over-trimming soft speech or adding artificial delays.
  *
  * @param {Array<{start: number, end: number, text: string}>} cues
  * @param {Float32Array} audio
@@ -60,6 +61,8 @@ export function alignCuesToAudioOnset(cues, audio, sampleRate = 16000) {
   }
 
   const out = [];
+  let prevEndSec = 0;
+
   for (let idx = 0; idx < cues.length; idx++) {
     const cue = cues[idx];
     const start = Math.max(0, Number(cue.start) || 0);
@@ -69,48 +72,81 @@ export function alignCuesToAudioOnset(cues, audio, sampleRate = 16000) {
     const fStart = Math.max(0, Math.min(numFrames - 1, Math.floor(start / frameSec)));
     const fEnd = Math.max(fStart, Math.min(numFrames - 1, Math.ceil(end / frameSec)));
 
+    const segLen = fEnd - fStart + 1;
+    const segSorted = new Float32Array(segLen);
     let cuePeak = 0;
-    for (let f = fStart; f <= fEnd; f++) {
-      if (smooth[f] > cuePeak) cuePeak = smooth[f];
+    for (let k = 0; k < segLen; k++) {
+      const v = smooth[fStart + k];
+      segSorted[k] = v;
+      if (v > cuePeak) cuePeak = v;
     }
+    segSorted.sort();
+    const cueRef = segSorted[Math.floor((segLen - 1) * 0.6)];
 
     const minCueDur = Math.min(0.45, origDur);
     let newStart = start;
     let newEnd = end;
 
-    if (cuePeak > p15 * 1.15) {
-      const thresh = Math.max(p15 * 1.45, p15 + (cuePeak - p15) * 0.2, 0.004);
+    if (cueRef > p15 * 1.15 || cuePeak > p15 * 1.35) {
+      // Soft-speech-safe adaptive onset threshold: never scaled up by a single shout
+      const onsetThresh = Math.max(
+        p15 * 1.45,
+        Math.min(p15 + (cueRef - p15) * 0.14, p15 * 2.2 + 0.007),
+        0.004
+      );
 
-      let onsetFrame = -1;
-      for (let f = fStart; f <= fEnd; f++) {
-        const hasThree =
-          f + 2 <= fEnd &&
-          smooth[f] >= thresh &&
-          smooth[f + 1] >= thresh &&
-          smooth[f + 2] >= thresh;
-        const hasTwoStrong =
-          f + 1 <= fEnd &&
-          smooth[f] >= thresh * 1.5 &&
-          smooth[f + 1] >= thresh * 1.5;
-        if (hasThree || hasTwoStrong) {
-          onsetFrame = f;
-          break;
+      if (smooth[fStart] < onsetThresh) {
+        // Case A: Cue started in silence/BGM -> scan forward to voice onset (fixes EARLY subtitle)
+        let onsetFrame = -1;
+        for (let f = fStart; f <= fEnd; f++) {
+          const hasThree =
+            f + 2 <= fEnd &&
+            smooth[f] >= onsetThresh &&
+            smooth[f + 1] >= onsetThresh &&
+            smooth[f + 2] >= onsetThresh;
+          const hasTwoStrong =
+            f + 1 <= fEnd &&
+            smooth[f] >= onsetThresh * 1.5 &&
+            smooth[f + 1] >= onsetThresh * 1.5;
+          if (hasThree || hasTwoStrong) {
+            onsetFrame = f;
+            break;
+          }
         }
-      }
 
-      if (onsetFrame >= 0) {
-        const onsetSec = onsetFrame * frameSec;
-        const maxTrim = start <= 0.05 || idx === 0 ? origDur * 0.65 : origDur * 0.55;
-        if (onsetSec - start >= 0.08) {
-          const candidateStart = Math.min(onsetSec - 0.04, start + maxTrim, end - minCueDur);
-          if (candidateStart > newStart) {
-            newStart = candidateStart;
+        if (onsetFrame >= 0) {
+          const onsetSec = onsetFrame * frameSec;
+          const maxTrim = start <= 0.05 || idx === 0 ? origDur * 0.65 : origDur * 0.5;
+          if (onsetSec - start >= 0.08) {
+            const candidateStart = Math.min(onsetSec - 0.06, start + maxTrim, end - minCueDur);
+            if (candidateStart > newStart) {
+              newStart = candidateStart;
+            }
+          }
+        }
+      } else {
+        // Case B: Already mid-speech at fStart -> check backward up to 0.46s for true onset after silence (fixes LATE subtitle)
+        const prevEndFrame = Math.min(fStart, Math.ceil(prevEndSec / frameSec));
+        const minLookback = Math.max(prevEndFrame, fStart - 23);
+        if (fStart > prevEndFrame + 2) {
+          let silenceFrame = -1;
+          for (let f = fStart - 1; f >= minLookback + 1; f--) {
+            if (smooth[f] < onsetThresh && smooth[f - 1] < onsetThresh) {
+              silenceFrame = f;
+              break;
+            }
+          }
+          if (silenceFrame >= 0) {
+            const snappedStart = Math.max(prevEndSec, (silenceFrame + 1) * frameSec - 0.04);
+            if (snappedStart < newStart - 0.04) {
+              newStart = snappedStart;
+            }
           }
         }
       }
 
       const fMinEndScan = Math.max(fStart + 1, Math.floor(newStart / frameSec) + 1);
-      const endThresh = thresh * 0.85;
+      const endThresh = onsetThresh * 0.85;
       let lastVoiceFrame = -1;
       for (let f = fEnd; f >= fMinEndScan; f--) {
         if (smooth[f] >= endThresh && smooth[f - 1] >= endThresh) {
@@ -120,26 +156,20 @@ export function alignCuesToAudioOnset(cues, audio, sampleRate = 16000) {
       }
 
       if (lastVoiceFrame >= 0) {
-        const voiceEndSec = (lastVoiceFrame + 1) * frameSec + 0.16;
+        const voiceEndSec = (lastVoiceFrame + 1) * frameSec + 0.18;
         if (voiceEndSec < end - 0.25) {
           newEnd = Math.max(newStart + minCueDur, Math.min(end, voiceEndSec));
         }
       }
     }
 
-    // Conservative floor for Whisper + AAC decoder priming early onset bias
-    if (newStart - start < 0.12 && origDur >= 0.75) {
-      const floorStart = Math.min(start + 0.12, newEnd - minCueDur);
-      if (floorStart > newStart) {
-        newStart = floorStart;
-      }
-    }
-
+    const finalEnd = Math.max(newStart + minCueDur, newEnd);
     out.push({
       ...cue,
       start: newStart,
-      end: Math.max(newStart + minCueDur, newEnd)
+      end: finalEnd
     });
+    prevEndSec = finalEnd;
   }
 
   // Ensure monotonic non-overlapping cues and round to 3 decimals

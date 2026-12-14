@@ -681,7 +681,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=16", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=17", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;

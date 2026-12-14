@@ -288,11 +288,13 @@ async function runTranscribe({ model, mirror, audio, language, durationSec, forc
   await ensureModel({ model, mirror, forceWasm: Boolean(forceWasm) });
   const options = {
     task: "transcribe",
-    chunk_length_s: 30,
-    stride_length_s: 5,
     return_timestamps: true,
     condition_on_previous_text: false
   };
+  if (audio && audio.length > 29 * 16000) {
+    options.chunk_length_s = 30;
+    options.stride_length_s = 5;
+  }
   const normLang = normalizeLanguage(language);
   if (normLang) options.language = normLang;
 
