@@ -54,10 +54,26 @@ function makeProgressCallback() {
   };
 }
 
+function getModelDtypes(model, device) {
+  const m = String(model || "").toLowerCase();
+  if (m.includes("large-v3-turbo")) {
+    return { encoder_model: "q4", decoder_model_merged: "q4" };
+  }
+  if (device === "webgpu") {
+    return {
+      encoder_model: "fp32",
+      decoder_model_merged: m.includes("small") ? "q8" : "fp32"
+    };
+  }
+  return { encoder_model: "q8", decoder_model_merged: "q8" };
+}
+
 async function loadPipelineOnHost(host, model, forceWasm, progressCallback) {
   env.remoteHost = host;
   const tryGpu = !forceWasm && (await detectWebGpu());
   const shortName = model.split("/").pop();
+  const isTurbo = String(model || "").toLowerCase().includes("large-v3-turbo");
+  const wasmTag = isTurbo ? "q4" : "q8";
   let pipe = null;
   let deviceUsed = "wasm";
 
@@ -68,10 +84,9 @@ async function loadPipelineOnHost(host, model, forceWasm, progressCallback) {
       message: `正在加载 ${shortName} (WebGPU)...`
     });
     try {
-      const decoderDtype = model.includes("small") ? "q8" : "fp32";
       pipe = await pipeline("automatic-speech-recognition", model, {
         device: "webgpu",
-        dtype: { encoder_model: "fp32", decoder_model_merged: decoderDtype },
+        dtype: getModelDtypes(model, "webgpu"),
         progress_callback: progressCallback
       });
       await pipe(new Float32Array(16000), {
@@ -85,7 +100,7 @@ async function loadPipelineOnHost(host, model, forceWasm, progressCallback) {
       self.postMessage({
         type: "status",
         state: "loading",
-        message: "WebGPU 不可用，自动切换 WASM (q8)..."
+        message: `WebGPU 不可用，自动切换 WASM (${wasmTag})...`
       });
       pipe = null;
     }
@@ -95,11 +110,11 @@ async function loadPipelineOnHost(host, model, forceWasm, progressCallback) {
     self.postMessage({
       type: "status",
       state: "loading",
-      message: `正在加载 ${shortName} (WASM q8)...`
+      message: `正在加载 ${shortName} (WASM ${wasmTag})...`
     });
     pipe = await pipeline("automatic-speech-recognition", model, {
       device: "wasm",
-      dtype: { encoder_model: "q8", decoder_model_merged: "q8" },
+      dtype: getModelDtypes(model, "wasm"),
       progress_callback: progressCallback
     });
     deviceUsed = "wasm";
@@ -113,10 +128,14 @@ async function ensureModel({ model, mirror = false, forceWasm = false }) {
     ? ["https://hf-mirror.com/", "https://huggingface.co/"]
     : ["https://huggingface.co/", "https://hf-mirror.com/"];
 
+  const deviceMatches = forceWasm
+    ? currentDevice === "wasm"
+    : currentDevice === "webgpu" || webgpuDisabled;
+
   if (
     transcriber &&
     currentModelId === model &&
-    (!forceWasm || currentDevice === "wasm") &&
+    deviceMatches &&
     (currentRemoteHost === hosts[0] || !mirror)
   ) {
     return { model: currentModelId, device: currentDevice, host: currentRemoteHost };
@@ -265,8 +284,8 @@ function isGarbledOutput(cues, duration, rawText) {
   return false;
 }
 
-async function runTranscribe({ model, mirror, audio, language, durationSec }) {
-  await ensureModel({ model, mirror, forceWasm: false });
+async function runTranscribe({ model, mirror, audio, language, durationSec, forceWasm = false }) {
+  await ensureModel({ model, mirror, forceWasm: Boolean(forceWasm) });
   const options = {
     task: "transcribe",
     chunk_length_s: 30,
@@ -321,7 +340,11 @@ self.addEventListener("message", (event) => {
   workerJobChain = workerJobChain
     .then(async () => {
       if (msg.type === "init") {
-        const info = await ensureModel({ model: msg.model, mirror: msg.mirror });
+        const info = await ensureModel({
+          model: msg.model,
+          mirror: msg.mirror,
+          forceWasm: Boolean(msg.forceWasm)
+        });
         self.postMessage({ type: "result", id: msg.id, ok: true, info });
         return;
       }

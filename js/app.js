@@ -73,6 +73,8 @@ const el = {
   selTargetLang: $("selTargetLang"),
   selModel: $("selModel"),
   selSubMode: $("selSubMode"),
+  chkVocalEnhance: $("chkVocalEnhance"),
+  chkForceWasm: $("chkForceWasm"),
   chkMirror: $("chkMirror"),
   btnPreloadModel: $("btnPreloadModel"),
   aiStatusPill: $("aiStatusPill"),
@@ -108,6 +110,7 @@ const el = {
   clipStripTools: $("clipStripTools"),
   epTimelineInfo: $("epTimelineInfo"),
   transProgress: $("transProgress"),
+  transChannelBadge: $("transChannelBadge"),
   rngFontSize: $("rngFontSize"),
   rngBottom: $("rngBottom"),
   btnSubOffsetMinus: $("btnSubOffsetMinus"),
@@ -354,6 +357,14 @@ function loadPrefs() {
     if (p.subMode && el.selSubMode.querySelector(`option[value="${p.subMode}"]`)) {
       el.selSubMode.value = p.subMode;
     }
+    if (typeof p.vocalEnhance === "boolean" && el.chkVocalEnhance) {
+      el.chkVocalEnhance.checked = p.vocalEnhance;
+    } else if (el.chkVocalEnhance) {
+      el.chkVocalEnhance.checked = true;
+    }
+    if (typeof p.forceWasm === "boolean" && el.chkForceWasm) {
+      el.chkForceWasm.checked = p.forceWasm;
+    }
     if (p.mirrorV2 === true && typeof p.mirror === "boolean") {
       el.chkMirror.checked = p.mirror;
     } else {
@@ -385,6 +396,8 @@ function savePrefs() {
         targetLang: el.selTargetLang.value,
         model: el.selModel.value,
         subMode: el.selSubMode.value,
+        vocalEnhance: el.chkVocalEnhance ? el.chkVocalEnhance.checked : true,
+        forceWasm: el.chkForceWasm ? el.chkForceWasm.checked : false,
         mirror: el.chkMirror.checked,
         mirrorV2: true,
         autoChain: el.chkAutoChain.checked,
@@ -665,7 +678,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=14", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=15", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -751,7 +764,8 @@ async function preloadModel() {
     const info = await callWorker({
       type: "init",
       model: el.selModel.value,
-      mirror: el.chkMirror.checked
+      mirror: el.chkMirror.checked,
+      forceWasm: Boolean(el.chkForceWasm && el.chkForceWasm.checked)
     });
     const devLabel = info?.info?.device ? info.info.device.toUpperCase() : "READY";
     setAiStatus(`AI 就绪 (${devLabel})`);
@@ -852,7 +866,9 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
       if (getActiveClip() === clip) {
         el.transProgress.textContent = `提取音轨：${clip.name}...`;
       }
-      const { samples, durationSec } = await extractAudio16kMono(clip.file);
+      const vocalEnhance = el.chkVocalEnhance ? el.chkVocalEnhance.checked : true;
+      const forceWasm = Boolean(el.chkForceWasm && el.chkForceWasm.checked);
+      const { samples, durationSec } = await extractAudio16kMono(clip.file, { vocalEnhance });
       if (durationSec > 0 && !clip.duration) clip.duration = durationSec;
 
       if (!samples) {
@@ -872,6 +888,7 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
           type: "transcribe",
           model,
           mirror,
+          forceWasm,
           audio: samples,
           language: sourceLang,
           durationSec
@@ -915,6 +932,9 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
     });
     clip.status = "done";
     clip.lastChannel = stats.activeChannel || "";
+    if (state.activeEpisodeId === ep.id && clip.lastChannel) {
+      renderChannelBadge(clip.lastChannel);
+    }
   };
 
   clip.promise = run()
@@ -957,6 +977,7 @@ async function startEpisodePipeline(ep, { retranslateOnly = false, forceReset = 
       if (!retranslateOnly) c.cues = [];
       c.status = "idle";
       c.error = "";
+      c.lastChannel = "";
     }
     renderClipStrip();
     renderSubRail();
@@ -989,14 +1010,37 @@ async function startEpisodePipeline(ep, { retranslateOnly = false, forceReset = 
   }
 }
 
+function renderChannelBadge(channelLabel) {
+  if (!el.transChannelBadge) return;
+  const label = String(channelLabel || "").trim();
+  if (!label) {
+    el.transChannelBadge.style.display = "none";
+    el.transChannelBadge.textContent = "";
+    el.transChannelBadge.title = "";
+    el.transChannelBadge.classList.remove("is-ok", "is-warn");
+    return;
+  }
+  el.transChannelBadge.style.display = "inline-flex";
+  if (/MyMemory/i.test(label)) {
+    el.transChannelBadge.className = "trans-channel-badge is-warn";
+    el.transChannelBadge.textContent = "⚠️ MyMemory 备用（未连通 Google，建议开代理）";
+    el.transChannelBadge.title = "当前网络无法直连 Google 翻译，已临时切至免费备选通道，结果不写入长期缓存";
+  } else {
+    el.transChannelBadge.className = "trans-channel-badge is-ok";
+    el.transChannelBadge.textContent = `🟢 ${label}`;
+    el.transChannelBadge.title = `当前翻译主力通道：${label}`;
+  }
+}
+
 function updateEpisodeProgressLabel(ep) {
   if (!ep || state.activeEpisodeId !== ep.id) return;
   const doneCnt = ep.clips.filter((c) => c.status === "done").length;
   const errCnt = ep.clips.filter((c) => c.status === "error").length;
   const totalCues = ep.clips.reduce((acc, c) => acc + (c.cues ? c.cues.length : 0), 0);
+  const activeCh = [...ep.clips].reverse().find((c) => c.lastChannel)?.lastChannel || "";
+  renderChannelBadge(activeCh);
 
   if (doneCnt + errCnt >= ep.clips.length && ep.clips.length > 0) {
-    const activeCh = ep.clips.find((c) => c.lastChannel)?.lastChannel;
     const chTxt = activeCh ? ` · ${activeCh}` : "";
     el.transProgress.textContent = errCnt
       ? `本集处理完成（${doneCnt}/${ep.clips.length} 成功，${errCnt} 异常）`
@@ -1634,6 +1678,7 @@ async function loadAndPlayEpisode(ep, startClipIdx = 0, startSeekSec = 0, { auto
 
   await playClipAtIndex(state.activeClipIndex, startSeekSec, { autoPlay });
   hydrateEpisodeDurations(ep);
+  updateEpisodeProgressLabel(ep);
 
   if (isDifferentEp || ep.clips.some((c) => c.status === "idle")) {
     startEpisodePipeline(ep, { retranslateOnly: false, forceReset: false });
@@ -3477,6 +3522,27 @@ function bindEvents() {
     el.btnSubOffsetReset.addEventListener("click", () => setSubOffsetMs(0));
   }
 
+  if (el.chkVocalEnhance) {
+    el.chkVocalEnhance.addEventListener("change", () => {
+      savePrefs();
+      const on = el.chkVocalEnhance.checked;
+      showToast(
+        `${on ? "已开启🎙️ 人声增强（滤除低频 BGM）" : "已关闭人声增强"}，新片段或点「重译」即按此音轨重新识别`,
+        2800
+      );
+    });
+  }
+  if (el.chkForceWasm) {
+    el.chkForceWasm.addEventListener("change", () => {
+      savePrefs();
+      const on = el.chkForceWasm.checked;
+      setAiStatus(on ? "待切换 CPU (WASM) 稳态" : "待切换自动加速");
+      showToast(
+        `${on ? "已开启 CPU (WASM) 稳态推理（避开显卡精度漂移）" : "已恢复自动硬件加速"}，新片段或点「重译」时生效`,
+        2800
+      );
+    });
+  }
   el.chkMirror.addEventListener("change", savePrefs);
   el.chkAutoChain.addEventListener("change", savePrefs);
   el.chkJianying.addEventListener("change", savePrefs);

@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=14" />
+  <link rel="stylesheet" href="./styles.css?v=15" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -54,6 +54,7 @@
           <option value="onnx-community/whisper-tiny">Whisper Tiny (~40MB 极速)</option>
           <option value="onnx-community/whisper-base" selected>Whisper Base (~80MB 均衡推荐)</option>
           <option value="onnx-community/whisper-small">Whisper Small (~240MB 西语高精)</option>
+          <option value="onnx-community/whisper-large-v3-turbo">Whisper Large-v3-Turbo (~720MB 西语/抗BGM旗舰)</option>
         </select>
       </div>
 
@@ -66,6 +67,14 @@
           <option value="off">隐藏字幕</option>
         </select>
       </div>
+
+      <label class="chk" title="提取音轨送入 Whisper 前滤除 120Hz 以下低频 BGM 鼓点并增强人声频段（不影响原片播放声音）">
+        <input type="checkbox" id="chkVocalEnhance" checked /> 🎙️ 人声增强
+      </label>
+
+      <label class="chk" title="部分 Windows 显卡 WebGPU 推理可能产生隐性精度漂移导致听写乱词；勾选后强制使用 CPU (WASM) 稳态推理">
+        <input type="checkbox" id="chkForceWasm" /> CPU稳态
+      </label>
 
       <label class="chk" title="默认使用官方高速源（跨域最稳定，失败时自动切换镜像）">
         <input type="checkbox" id="chkMirror" /> 优先镜像
@@ -171,6 +180,7 @@
         <div class="sub-controls">
           <span class="episode-timeline-info" id="epTimelineInfo">未播放分集</span>
           <div class="trans-progress" id="transProgress">就绪</div>
+          <span class="trans-channel-badge" id="transChannelBadge" style="display:none;"></span>
 
           <div class="ctrl-group">
             <span class="ctrl-label">字号</span>
@@ -400,6 +410,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=14"></script>
+  <script type="module" src="./js/app.js?v=15"></script>
 </body>
 </html>
