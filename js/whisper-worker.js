@@ -1,5 +1,5 @@
 import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1";
-import { alignCuesToAudioOnset } from "./audio-aligner.js";
+import { splitAndAlignCues } from "./audio-aligner.js";
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
@@ -328,8 +328,8 @@ async function runTranscribe({ model, mirror, audio, language, durationSec, forc
     cues = normalizeChunks(out, durationSec || 0);
   }
 
-  if (cues.length > 0 && audio && audio.length > 0) {
-    cues = alignCuesToAudioOnset(cues, audio, 16000);
+  if (cues.length > 0) {
+    cues = splitAndAlignCues(cues, audio, 16000);
   }
 
   return cues;
