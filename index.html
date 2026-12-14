@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=15" />
+  <link rel="stylesheet" href="./styles.css?v=16" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -72,8 +72,8 @@
         <input type="checkbox" id="chkVocalEnhance" checked /> 🎙️ 人声增强
       </label>
 
-      <label class="chk" title="部分 Windows 显卡 WebGPU 推理可能产生隐性精度漂移导致听写乱词；勾选后强制使用 CPU (WASM) 稳态推理">
-        <input type="checkbox" id="chkForceWasm" /> CPU稳态
+      <label class="chk" title="部分 Windows 显卡 WebGPU 推理可能产生隐性精度漂移导致听写乱词；默认已启用 CPU (WASM) 稳态推理，取消勾选可切回硬件加速">
+        <input type="checkbox" id="chkForceWasm" checked /> CPU稳态
       </label>
 
       <label class="chk" title="默认使用官方高速源（跨域最稳定，失败时自动切换镜像）">
@@ -410,6 +410,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=15"></script>
+  <script type="module" src="./js/app.js?v=16"></script>
 </body>
 </html>

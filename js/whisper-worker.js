@@ -123,7 +123,7 @@ async function loadPipelineOnHost(host, model, forceWasm, progressCallback) {
   return { pipe, deviceUsed };
 }
 
-async function ensureModel({ model, mirror = false, forceWasm = false }) {
+async function ensureModel({ model, mirror = false, forceWasm = true }) {
   const hosts = mirror
     ? ["https://hf-mirror.com/", "https://huggingface.co/"]
     : ["https://huggingface.co/", "https://hf-mirror.com/"];
@@ -284,7 +284,7 @@ function isGarbledOutput(cues, duration, rawText) {
   return false;
 }
 
-async function runTranscribe({ model, mirror, audio, language, durationSec, forceWasm = false }) {
+async function runTranscribe({ model, mirror, audio, language, durationSec, forceWasm = true }) {
   await ensureModel({ model, mirror, forceWasm: Boolean(forceWasm) });
   const options = {
     task: "transcribe",
@@ -343,7 +343,7 @@ self.addEventListener("message", (event) => {
         const info = await ensureModel({
           model: msg.model,
           mirror: msg.mirror,
-          forceWasm: Boolean(msg.forceWasm)
+          forceWasm: typeof msg.forceWasm === "boolean" ? msg.forceWasm : true
         });
         self.postMessage({ type: "result", id: msg.id, ok: true, info });
         return;

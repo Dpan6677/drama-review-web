@@ -362,8 +362,10 @@ function loadPrefs() {
     } else if (el.chkVocalEnhance) {
       el.chkVocalEnhance.checked = true;
     }
-    if (typeof p.forceWasm === "boolean" && el.chkForceWasm) {
+    if (p.forceWasmV2 === true && typeof p.forceWasm === "boolean" && el.chkForceWasm) {
       el.chkForceWasm.checked = p.forceWasm;
+    } else if (el.chkForceWasm) {
+      el.chkForceWasm.checked = true;
     }
     if (p.mirrorV2 === true && typeof p.mirror === "boolean") {
       el.chkMirror.checked = p.mirror;
@@ -397,7 +399,8 @@ function savePrefs() {
         model: el.selModel.value,
         subMode: el.selSubMode.value,
         vocalEnhance: el.chkVocalEnhance ? el.chkVocalEnhance.checked : true,
-        forceWasm: el.chkForceWasm ? el.chkForceWasm.checked : false,
+        forceWasm: el.chkForceWasm ? el.chkForceWasm.checked : true,
+        forceWasmV2: true,
         mirror: el.chkMirror.checked,
         mirrorV2: true,
         autoChain: el.chkAutoChain.checked,
@@ -678,7 +681,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=15", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=16", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -765,7 +768,7 @@ async function preloadModel() {
       type: "init",
       model: el.selModel.value,
       mirror: el.chkMirror.checked,
-      forceWasm: Boolean(el.chkForceWasm && el.chkForceWasm.checked)
+      forceWasm: el.chkForceWasm ? el.chkForceWasm.checked : true
     });
     const devLabel = info?.info?.device ? info.info.device.toUpperCase() : "READY";
     setAiStatus(`AI 就绪 (${devLabel})`);
@@ -867,7 +870,7 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
         el.transProgress.textContent = `提取音轨：${clip.name}...`;
       }
       const vocalEnhance = el.chkVocalEnhance ? el.chkVocalEnhance.checked : true;
-      const forceWasm = Boolean(el.chkForceWasm && el.chkForceWasm.checked);
+      const forceWasm = el.chkForceWasm ? el.chkForceWasm.checked : true;
       const { samples, durationSec } = await extractAudio16kMono(clip.file, { vocalEnhance });
       if (durationSec > 0 && !clip.duration) clip.duration = durationSec;
 
