@@ -681,7 +681,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=18", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=19", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -812,10 +812,11 @@ async function hydrateEpisodeDurations(ep) {
   if (!ep) return;
   let changed = false;
   for (const clip of ep.clips) {
-    if (!clip.duration && clip.file) {
+    if (!clip.videoDurationConfirmed && clip.file) {
       const dur = await probeVideoDuration(clip.file);
       if (dur > 0) {
         clip.duration = dur;
+        clip.videoDurationConfirmed = true;
         changed = true;
       }
     }
@@ -872,7 +873,10 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
       const vocalEnhance = el.chkVocalEnhance ? el.chkVocalEnhance.checked : true;
       const forceWasm = el.chkForceWasm ? el.chkForceWasm.checked : true;
       const { samples, durationSec } = await extractAudio16kMono(clip.file, { vocalEnhance });
-      if (durationSec > 0 && !clip.duration) clip.duration = durationSec;
+      if (durationSec > 0) {
+        clip.audioDuration = durationSec;
+        if (!clip.duration) clip.duration = durationSec;
+      }
 
       if (!samples) {
         clip.cues = [];
@@ -1719,6 +1723,7 @@ async function playClipAtIndex(clipIdx, seekSec = 0, { autoPlay = true } = {}) {
     state.pendingMetaHandler = null;
     if (Number.isFinite(el.player.duration) && el.player.duration > 0) {
       clip.duration = el.player.duration;
+      clip.videoDurationConfirmed = true;
       renderClipStrip();
       updateTimelineStrip();
     }
@@ -2840,9 +2845,15 @@ async function prepareEpisodeCuesForExport(ep, { includeVideoDimensions = false 
   const clipsWithMeta = [];
   for (let i = 0; i < ep.clips.length; i++) {
     const clip = ep.clips[i];
-    if ((!clip.duration || (includeVideoDimensions && (!clip.videoWidth || !clip.videoHeight))) && clip.file) {
+    if (
+      (!clip.videoDurationConfirmed || (includeVideoDimensions && (!clip.videoWidth || !clip.videoHeight))) &&
+      clip.file
+    ) {
       const meta = await probeVideoMetaInBrowser(clip.file);
-      if (meta.durationMs > 0 && !clip.duration) clip.duration = meta.durationMs / 1000;
+      if (meta.durationMs > 0) {
+        clip.duration = meta.durationMs / 1000;
+        clip.videoDurationConfirmed = true;
+      }
       clip.videoWidth = meta.width;
       clip.videoHeight = meta.height;
     }

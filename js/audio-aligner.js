@@ -81,7 +81,6 @@ export function splitCueTextSmart(
   if (!clean) return [];
   if (maxPieces <= 1) return [clean];
 
-  // Protect abbreviations and decimal numbers before sentence-end splitting
   const protectedStr = clean
     .replace(/\b(Mr|Mrs|Ms|Dr|Prof|Sr|Sra|Srta|St|vs|etc)\./gi, (_, abbr) => `${abbr}${DOT_HOLD}`)
     .replace(/(\d)\.(\d)/g, (_, a, b) => `${a}${DOT_HOLD}${b}`);
@@ -101,7 +100,6 @@ export function splitCueTextSmart(
   }
   if (sentenceChunks.length === 0) sentenceChunks.push(protectedStr);
 
-  // Restore protected dots and split overlong run-on clauses
   let pieces = [];
   for (const rawSeg of sentenceChunks) {
     const restored = rawSeg.replaceAll(DOT_HOLD, ".").trim();
@@ -111,7 +109,6 @@ export function splitCueTextSmart(
     pieces.push(...splitOverlongClause(restored, limit, cjk));
   }
 
-  // Merge tiny stray fragments (< 3 chars) into neighbor
   for (let i = 0; i < pieces.length; ) {
     if (pieces[i].length < 3 && pieces.length > 1) {
       if (i > 0) {
@@ -126,7 +123,6 @@ export function splitCueTextSmart(
     }
   }
 
-  // Enforce maxPieces cap by merging shortest adjacent pair
   while (pieces.length > maxPieces && pieces.length > 1) {
     let bestIdx = 0;
     let bestLen = Infinity;
@@ -150,8 +146,6 @@ function computeVocalEnvelope(audio, sampleRate = 16000) {
   const numFrames = Math.floor(audio.length / frameSamples);
   if (numFrames < 5) return null;
 
-  // Compute 20ms frame RMS after 1st-order pre-emphasis high-pass filter (y = x[n] - 0.94 * x[n-1])
-  // to suppress low-frequency BGM rumble while preserving speech formants and consonants.
   const rms = new Float32Array(numFrames);
   let prevSample = 0;
   for (let f = 0; f < numFrames; f++) {
@@ -166,7 +160,6 @@ function computeVocalEnvelope(audio, sampleRate = 16000) {
     rms[f] = Math.sqrt(sumSq / frameSamples);
   }
 
-  // 3-frame moving average smoothing
   const smooth = new Float32Array(numFrames);
   for (let f = 0; f < numFrames; f++) {
     let sum = rms[f];
@@ -202,12 +195,24 @@ function getCueThresholdStats(env, fStart, fEnd) {
   }
   segSorted.sort();
   const cueRef = segSorted[Math.floor((segLen - 1) * 0.6)];
-  const active = cueRef > p15 * 1.15 || cuePeak > p15 * 1.35;
-  const onsetThresh = Math.max(
+
+  const openLen = Math.min(5, segLen);
+  const openSlice = [];
+  for (let k = 0; k < openLen; k++) {
+    openSlice.push(smooth[fStart + k]);
+  }
+  openSlice.sort((a, b) => a - b);
+  const localStartFloor = openSlice[Math.floor((openSlice.length - 1) * 0.5)] || 0;
+
+  const active = cueRef > p15 * 1.15 || cuePeak > p15 * 1.35 || localStartFloor < cueRef * 0.55;
+  const baseThresh = Math.max(
     p15 * 1.45,
     Math.min(p15 + (cueRef - p15) * 0.14, p15 * 2.2 + 0.007),
     0.004
   );
+  const onsetThresh =
+    localStartFloor < cueRef * 0.55 ? Math.max(baseThresh, localStartFloor * 1.42) : baseThresh;
+
   return { active, onsetThresh, cueRef, cuePeak };
 }
 
@@ -234,10 +239,8 @@ function ensureMonotonicCues(cues) {
 }
 
 /**
- * Bidirectional waveform voice-onset subtitle aligner for Whisper segments.
- * Fixes BOTH early cues (trims leading silence/BGM rumble) AND late cues
- * (pulls start back to true voice onset after a preceding silence gap),
- * without over-trimming soft speech or adding artificial delays.
+ * Forward voice-onset subtitle aligner for Whisper segments.
+ * Trims leading silence and BGM intros cleanly without shifting cues early.
  *
  * @param {Array<{start: number, end: number, text: string}>} cues
  * @param {Float32Array} audio
@@ -252,7 +255,6 @@ export function alignCuesToAudioOnset(cues, audio, sampleRate = 16000, precomput
 
   const { smooth, numFrames, frameSec } = env;
   const out = [];
-  let prevEndSec = 0;
 
   for (let idx = 0; idx < cues.length; idx++) {
     const cue = cues[idx];
@@ -270,7 +272,6 @@ export function alignCuesToAudioOnset(cues, audio, sampleRate = 16000, precomput
 
     if (active) {
       if (smooth[fStart] < onsetThresh) {
-        // Case A: Cue started in silence/BGM -> scan forward to voice onset (fixes EARLY subtitle)
         let onsetFrame = -1;
         for (let f = fStart; f <= fEnd; f++) {
           const hasThree =
@@ -292,28 +293,9 @@ export function alignCuesToAudioOnset(cues, audio, sampleRate = 16000, precomput
           const onsetSec = onsetFrame * frameSec;
           const maxTrim = start <= 0.05 || idx === 0 ? origDur * 0.65 : origDur * 0.5;
           if (onsetSec - start >= 0.08) {
-            const candidateStart = Math.min(onsetSec - 0.06, start + maxTrim, end - minCueDur);
+            const candidateStart = Math.min(onsetSec, start + maxTrim, end - minCueDur);
             if (candidateStart > newStart) {
               newStart = candidateStart;
-            }
-          }
-        }
-      } else {
-        // Case B: Already mid-speech at fStart -> check backward up to 0.46s for true onset after silence (fixes LATE subtitle)
-        const prevEndFrame = Math.min(fStart, Math.ceil(prevEndSec / frameSec));
-        const minLookback = Math.max(prevEndFrame, fStart - 23);
-        if (fStart > prevEndFrame + 2) {
-          let silenceFrame = -1;
-          for (let f = fStart - 1; f >= minLookback + 1; f--) {
-            if (smooth[f] < onsetThresh && smooth[f - 1] < onsetThresh) {
-              silenceFrame = f;
-              break;
-            }
-          }
-          if (silenceFrame >= 0) {
-            const snappedStart = Math.max(prevEndSec, (silenceFrame + 1) * frameSec - 0.04);
-            if (snappedStart < newStart - 0.04) {
-              newStart = snappedStart;
             }
           }
         }
@@ -337,21 +319,20 @@ export function alignCuesToAudioOnset(cues, audio, sampleRate = 16000, precomput
       }
     }
 
-    const finalEnd = Math.max(newStart + minCueDur, newEnd);
     out.push({
       ...cue,
       start: newStart,
-      end: finalEnd
+      end: Math.max(newStart + minCueDur, newEnd)
     });
-    prevEndSec = finalEnd;
   }
 
   return ensureMonotonicCues(out);
 }
 
 /**
- * Split jammed multi-sentence Whisper segments into crisp sentence cues snapped to real
- * audio pause valleys, then run bidirectional voice-onset alignment on every cue.
+ * Split jammed multi-sentence Whisper segments into crisp sentence cues snapped to
+ * real pause-end voice onsets (ending cue[k] at pause start and starting cue[k+1]
+ * at pause end), then run onset/trailing alignment on every cue.
  *
  * @param {Array<{start: number, end: number, text: string}>} cues
  * @param {Float32Array | null} audio
@@ -396,8 +377,8 @@ export function splitAndAlignCues(cues, audio, sampleRate = 16000) {
                 smooth[f + 2] >= onsetThresh) ||
               (f + 1 <= fEnd && smooth[f] >= onsetThresh * 1.5 && smooth[f + 1] >= onsetThresh * 1.5);
             if (hasOnset) {
-              const cand = Math.min(f * frameSec - 0.05, end - minSpan);
-              if (cand - start > 0.1) spanStart = cand;
+              const cand = Math.min(f * frameSec, end - minSpan);
+              if (cand - start > 0.08) spanStart = cand;
               break;
             }
           }
@@ -418,18 +399,22 @@ export function splitAndAlignCues(cues, audio, sampleRate = 16000) {
 
     const weights = pieces.map((p) => Math.max(2, p.length));
     const totalW = weights.reduce((a, b) => a + b, 0) || 1;
-    const boundaries = [spanStart];
-    let prevBoundary = spanStart;
-    let accumW = 0;
     const avgPieceDur = (spanEnd - spanStart) / pieces.length;
+
+    const subStarts = [spanStart];
+    const subEnds = [];
+    let prevStart = spanStart;
+    let accumW = 0;
 
     for (let k = 0; k < pieces.length - 1; k++) {
       accumW += weights[k];
       const rawEst = spanStart + (spanEnd - spanStart) * (accumW / totalW);
-      const minAllowed = prevBoundary + 0.55;
+      const minAllowed = prevStart + 0.55;
       const maxAllowed = Math.max(minAllowed, spanEnd - 0.55 * (pieces.length - 1 - k));
       const estSec = Math.max(minAllowed, Math.min(maxAllowed, rawEst));
-      let chosen = estSec;
+
+      let prevCueEnd = estSec;
+      let nextCueStart = estSec;
 
       if (env && maxAllowed > minAllowed + 0.06) {
         const { smooth, numFrames, frameSec } = env;
@@ -459,23 +444,42 @@ export function splitAndAlignCues(cues, audio, sampleRate = 16000) {
         }
 
         if (bestFrame >= 0 && localSpeechRef > 0 && bestValleyVal < localSpeechRef * 0.65) {
-          const snapped = bestFrame * frameSec;
-          if (snapped >= minAllowed && snapped <= maxAllowed) {
-            chosen = snapped;
+          const pauseThresh = Math.max(bestValleyVal * 1.5, localSpeechRef * 0.45);
+          const minAllowedFrame = Math.max(1, Math.min(numFrames - 2, Math.ceil(minAllowed / frameSec)));
+          const maxAllowedFrame = Math.max(
+            minAllowedFrame,
+            Math.min(numFrames - 2, Math.floor(maxAllowed / frameSec))
+          );
+
+          let pauseStartFrame = bestFrame;
+          while (pauseStartFrame > minAllowedFrame && smooth[pauseStartFrame - 1] <= pauseThresh) {
+            pauseStartFrame--;
           }
+
+          let pauseEndFrame = bestFrame;
+          while (pauseEndFrame < maxAllowedFrame && smooth[pauseEndFrame + 1] <= pauseThresh) {
+            pauseEndFrame++;
+          }
+
+          prevCueEnd = Math.max(
+            minAllowed,
+            Math.min(bestFrame * frameSec, pauseStartFrame * frameSec + 0.12)
+          );
+          nextCueStart = Math.max(prevCueEnd, Math.min(maxAllowed, pauseEndFrame * frameSec));
         }
       }
 
-      boundaries.push(chosen);
-      prevBoundary = chosen;
+      subEnds.push(prevCueEnd);
+      subStarts.push(nextCueStart);
+      prevStart = nextCueStart;
     }
-    boundaries.push(Math.max(prevBoundary + 0.3, spanEnd));
+    subEnds.push(Math.max(prevStart + 0.3, spanEnd));
 
     for (let k = 0; k < pieces.length; k++) {
       expanded.push({
         ...cue,
-        start: boundaries[k],
-        end: boundaries[k + 1],
+        start: subStarts[k],
+        end: subEnds[k],
         text: pieces[k]
       });
     }

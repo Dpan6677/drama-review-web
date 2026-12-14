@@ -1,3 +1,157 @@
+function readFourCC(view, offset) {
+  return String.fromCharCode(
+    view.getUint8(offset),
+    view.getUint8(offset + 1),
+    view.getUint8(offset + 2),
+    view.getUint8(offset + 3)
+  );
+}
+
+function iterMp4Boxes(view, start, limit, visitor) {
+  let offset = start;
+  while (offset + 8 <= limit) {
+    const size32 = view.getUint32(offset, false);
+    const type = readFourCC(view, offset + 4);
+    let headerSize = 8;
+    let boxSize = size32;
+
+    if (size32 === 1) {
+      if (offset + 16 > limit) break;
+      const hi = view.getUint32(offset + 8, false);
+      const lo = view.getUint32(offset + 12, false);
+      boxSize = hi * 4294967296 + lo;
+      headerSize = 16;
+    } else if (size32 === 0) {
+      boxSize = limit - offset;
+    }
+
+    if (boxSize < headerSize) break;
+    const boxEnd = Math.min(limit, offset + boxSize);
+    if (boxEnd <= offset + headerSize) {
+      if (boxEnd <= offset) break;
+      offset = boxEnd;
+      continue;
+    }
+
+    const stop = visitor({ type, dataStart: offset + headerSize, boxEnd });
+    if (stop === true) return true;
+    offset = boxEnd;
+  }
+  return false;
+}
+
+/**
+ * Parse MP4 Edit List (`moov > trak(soun) > edts > elst`) empty-edit start delay.
+ * When AudioContext.decodeAudioData decodes raw AAC samples from sample 0, `<video>`
+ * shifts playback by this edit-list delay; prepending matching silence keeps ASR aligned.
+ *
+ * @param {ArrayBuffer | Uint8Array} arrayBuffer
+ * @returns {number} delay in seconds (0 if not applicable or outside 0.01..5.0s)
+ */
+export function parseMp4AudioStartDelaySec(arrayBuffer) {
+  try {
+    if (!arrayBuffer) return 0;
+    const view =
+      arrayBuffer instanceof Uint8Array
+        ? new DataView(arrayBuffer.buffer, arrayBuffer.byteOffset, arrayBuffer.byteLength)
+        : new DataView(arrayBuffer);
+    if (view.byteLength < 16) return 0;
+
+    let moovRange = null;
+    iterMp4Boxes(view, 0, view.byteLength, (box) => {
+      if (box.type === "moov") {
+        moovRange = box;
+        return true;
+      }
+      return false;
+    });
+    if (!moovRange) return 0;
+
+    let movieTimescale = 0;
+    const traks = [];
+    iterMp4Boxes(view, moovRange.dataStart, moovRange.boxEnd, (box) => {
+      if (box.type === "mvhd" && box.dataStart + 16 <= box.boxEnd) {
+        const version = view.getUint8(box.dataStart);
+        const tsOff = version === 1 ? box.dataStart + 20 : box.dataStart + 12;
+        if (tsOff + 4 <= box.boxEnd) {
+          movieTimescale = view.getUint32(tsOff, false);
+        }
+      } else if (box.type === "trak") {
+        traks.push(box);
+      }
+      return false;
+    });
+
+    if (!movieTimescale || traks.length === 0) return 0;
+
+    for (const trak of traks) {
+      let mdiaRange = null;
+      let edtsRange = null;
+      iterMp4Boxes(view, trak.dataStart, trak.boxEnd, (box) => {
+        if (box.type === "mdia") mdiaRange = box;
+        else if (box.type === "edts") edtsRange = box;
+        return false;
+      });
+      if (!mdiaRange || !edtsRange) continue;
+
+      let isAudioTrack = false;
+      iterMp4Boxes(view, mdiaRange.dataStart, mdiaRange.boxEnd, (box) => {
+        if (box.type === "hdlr" && box.dataStart + 12 <= box.boxEnd) {
+          if (readFourCC(view, box.dataStart + 8) === "soun") {
+            isAudioTrack = true;
+          }
+          return true;
+        }
+        return false;
+      });
+      if (!isAudioTrack) continue;
+
+      let elstRange = null;
+      iterMp4Boxes(view, edtsRange.dataStart, edtsRange.boxEnd, (box) => {
+        if (box.type === "elst") {
+          elstRange = box;
+          return true;
+        }
+        return false;
+      });
+      if (!elstRange || elstRange.dataStart + 8 > elstRange.boxEnd) continue;
+
+      const version = view.getUint8(elstRange.dataStart);
+      const entryCount = view.getUint32(elstRange.dataStart + 4, false);
+      if (entryCount < 1) continue;
+
+      const p = elstRange.dataStart + 8;
+      let segmentDuration = 0;
+      let isEmptyEdit = false;
+
+      if (version === 1) {
+        if (p + 16 > elstRange.boxEnd) continue;
+        const dHi = view.getUint32(p, false);
+        const dLo = view.getUint32(p + 4, false);
+        segmentDuration = dHi * 4294967296 + dLo;
+        const mHi = view.getInt32(p + 8, false);
+        const mLo = view.getUint32(p + 12, false);
+        isEmptyEdit = mHi === -1 && mLo === 0xffffffff;
+      } else {
+        if (p + 8 > elstRange.boxEnd) continue;
+        segmentDuration = view.getUint32(p, false);
+        const mediaTime = view.getInt32(p + 4, false);
+        isEmptyEdit = mediaTime === -1;
+      }
+
+      if (isEmptyEdit && segmentDuration > 0) {
+        const delaySec = segmentDuration / movieTimescale;
+        if (delaySec >= 0.01 && delaySec <= 5.0) {
+          return delaySec;
+        }
+      }
+    }
+  } catch {
+    return 0;
+  }
+  return 0;
+}
+
 /**
  * Peak-safe RMS normalization for vocal speech clarity prior to Whisper ASR.
  *
@@ -33,8 +187,8 @@ export function normalizeVocalPcm(samples) {
 /**
  * Extract mono 16 kHz Float32Array PCM samples directly from a local video File
  * using Web Audio API (entirely in browser memory; nothing is uploaded).
- * Optionally applies a vocal-clarity filter chain (highpass BGM rumble cut,
- * lowpass hiss cut, presence boost, and gentle dynamic compression).
+ * Compensates for MP4 `elst` audio start delays and optionally applies a clean
+ * vocal-clarity EQ filter chain (without compressor pumping).
  *
  * @param {File} file
  * @param {{ vocalEnhance?: boolean }} [options]
@@ -53,6 +207,9 @@ export async function extractAudio16kMono(file, { vocalEnhance = true } = {}) {
   } catch (err) {
     throw new Error(`无法读取本地视频文件: ${err?.message || err}`);
   }
+
+  // Parse MP4 Edit List audio start offset BEFORE decodeAudioData (which may detach arrayBuffer)
+  const audioDelaySec = parseMp4AudioStartDelaySec(arrayBuffer);
 
   const audioCtx = new AudioCtx();
   let decoded = null;
@@ -108,12 +265,18 @@ export async function extractAudio16kMono(file, { vocalEnhance = true } = {}) {
   const rendered = await offlineCtx.startRendering();
   const mono = rendered.getChannelData(0);
   // Return a clean copy so the underlying buffer can be transferred cleanly to the Worker
-  const samples = new Float32Array(mono);
+  let samples = new Float32Array(mono);
   if (vocalEnhance) {
     normalizeVocalPcm(samples);
   }
+  if (audioDelaySec > 0) {
+    const delaySamples = Math.round(audioDelaySec * TARGET_RATE);
+    const padded = new Float32Array(delaySamples + samples.length);
+    padded.set(samples, delaySamples);
+    samples = padded;
+  }
   return {
     samples,
-    durationSec: decoded.duration
+    durationSec: decoded.duration + audioDelaySec
   };
 }
