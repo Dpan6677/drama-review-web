@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=11" />
+  <link rel="stylesheet" href="./styles.css?v=12" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -282,10 +282,11 @@
 
             <div class="composer">
               <div class="composer-top">
-                <div style="display:flex; align-items:center; gap:4px;">
-                  <span class="time-pill" id="composerTime">00:00</span>
-                  <button class="btn btn-xs" id="btnMinus1s">-1s</button>
-                  <button class="btn btn-xs" id="btnPlus1s">+1s</button>
+                <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
+                  <span class="time-pill" id="composerTime" title="当前批注将绑定的视频时间点（点击「抓取」或按 M 锁定当前画面时间）">00:00.0</span>
+                  <button class="btn btn-xs" type="button" id="btnCaptureNoteTime" title="锁定当前视频播放位置作为批注时间">📍 抓取</button>
+                  <button class="btn btn-xs" type="button" id="btnMinus1s" title="批注时间微调 -1 秒">-1s</button>
+                  <button class="btn btn-xs" type="button" id="btnPlus1s" title="批注时间微调 +1 秒">+1s</button>
                 </div>
                 <button class="btn btn-xs" id="btnQuoteSub" title="把当前画面译文填入备注">引用当前字幕</button>
               </div>
@@ -424,6 +425,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=11"></script>
+  <script type="module" src="./js/app.js?v=12"></script>
 </body>
 </html>

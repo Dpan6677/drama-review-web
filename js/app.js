@@ -141,6 +141,7 @@ const el = {
   notesTitle: $("notesTitle"),
   btnNotesScope: $("btnNotesScope"),
   composerTime: $("composerTime"),
+  btnCaptureNoteTime: $("btnCaptureNoteTime"),
   btnMinus1s: $("btnMinus1s"),
   btnPlus1s: $("btnPlus1s"),
   btnQuoteSub: $("btnQuoteSub"),
@@ -215,7 +216,10 @@ const state = {
   selectedTags: new Set(),
   selectedRedoTags: new Set(),
   capturedMs: 0,
+  capturedLocked: false,
   wasPlayingBeforeMark: false,
+  pendingMetaHandler: null,
+  activeNoteId: "",
   redoStartMs: 0,
   redoEndMs: 5000,
   wasPlayingBeforeRedo: false,
@@ -274,6 +278,22 @@ function formatMs(ms) {
     return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
   }
   return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
+function formatMsPrecise(ms) {
+  const totalMs = Math.max(0, Math.round(ms || 0));
+  const tenths = Math.floor((totalMs % 1000) / 100);
+  const s = Math.floor(totalMs / 1000);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) {
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(
+      2,
+      "0"
+    )}.${tenths}`;
+  }
+  return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}.${tenths}`;
 }
 
 function formatSrtTime(ms) {
@@ -1594,6 +1614,7 @@ function updateTimelineStrip() {
   const ep = getActiveEpisode();
   if (!ep || state.activeClipIndex < 0) {
     el.epTimelineInfo.textContent = "未播放分集";
+    if (!state.capturedLocked) updateComposerTimeUi();
     return;
   }
   const curMs = Math.floor((el.player.currentTime || 0) * 1000);
@@ -1602,9 +1623,10 @@ function updateTimelineStrip() {
   el.epTimelineInfo.textContent = `${ep.name} · 第 ${state.activeClipIndex + 1}/${ep.clips.length} 段 · 整集 ${formatMs(
     mergedCur
   )} / ${formatMs(totalMs)}`;
+  if (!state.capturedLocked) updateComposerTimeUi();
 }
 
-async function loadAndPlayEpisode(ep, startClipIdx = 0) {
+async function loadAndPlayEpisode(ep, startClipIdx = 0, startSeekSec = 0, { autoPlay = true } = {}) {
   if (!ep || ep.clips.length === 0) return;
 
   const isDifferentEp = state.activeEpisodeId !== ep.id;
@@ -1620,7 +1642,7 @@ async function loadAndPlayEpisode(ep, startClipIdx = 0) {
   if (state.redosOnlyCurrent) renderRedos();
   saveDramaToHistory();
 
-  await playClipAtIndex(state.activeClipIndex, 0);
+  await playClipAtIndex(state.activeClipIndex, startSeekSec, { autoPlay });
   hydrateEpisodeDurations(ep);
 
   if (isDifferentEp || ep.clips.some((c) => c.status === "idle")) {
@@ -1628,12 +1650,17 @@ async function loadAndPlayEpisode(ep, startClipIdx = 0) {
   }
 }
 
-async function playClipAtIndex(clipIdx, seekSec = 0) {
+async function playClipAtIndex(clipIdx, seekSec = 0, { autoPlay = true } = {}) {
   const ep = getActiveEpisode();
   if (!ep || clipIdx < 0 || clipIdx >= ep.clips.length) return;
 
   state.activeClipIndex = clipIdx;
   const clip = ep.clips[clipIdx];
+
+  if (state.pendingMetaHandler) {
+    el.player.removeEventListener("loadedmetadata", state.pendingMetaHandler);
+    state.pendingMetaHandler = null;
+  }
 
   if (!state.blobUrls.has(clip.id)) {
     state.blobUrls.set(clip.id, URL.createObjectURL(clip.file));
@@ -1651,17 +1678,64 @@ async function playClipAtIndex(clipIdx, seekSec = 0) {
   updateTimelineStrip();
 
   const onMeta = () => {
+    state.pendingMetaHandler = null;
     if (Number.isFinite(el.player.duration) && el.player.duration > 0) {
       clip.duration = el.player.duration;
       renderClipStrip();
       updateTimelineStrip();
     }
-    if (typeof seekSec === "number" && seekSec > 0) {
-      el.player.currentTime = seekSec;
+    const maxDur = Number.isFinite(el.player.duration) && el.player.duration > 0 ? el.player.duration : Infinity;
+    const clampedSec = Math.max(0, Math.min(Number(seekSec) || 0, Math.max(0, maxDur - 0.05)));
+    if (Number.isFinite(clampedSec)) {
+      el.player.currentTime = clampedSec;
     }
-    el.player.play().catch(() => {});
+    updateSubtitleOverlay();
+    updateTimelineStrip();
+    syncSubRailActiveHighlight(Math.floor(clampedSec * 1000));
+    if (autoPlay) el.player.play().catch(() => {});
   };
+  state.pendingMetaHandler = onMeta;
   el.player.addEventListener("loadedmetadata", onMeta, { once: true });
+}
+
+async function seekToEpisodeClipTime(ep, clipIdx, targetSec, { autoPlay = true } = {}) {
+  if (!ep || !ep.clips || ep.clips.length === 0) return;
+  const safeClipIdx = Math.max(0, Math.min(ep.clips.length - 1, clipIdx || 0));
+  const safeTargetSec = Math.max(0, Number(targetSec) || 0);
+
+  if (state.activeEpisodeId === ep.id && state.activeClipIndex === safeClipIdx && el.player.src) {
+    const applyImmediateSeek = () => {
+      const maxDur = Number.isFinite(el.player.duration) && el.player.duration > 0 ? el.player.duration : Infinity;
+      const clampedSec = Math.max(0, Math.min(safeTargetSec, Math.max(0, maxDur - 0.05)));
+      el.player.currentTime = clampedSec;
+      updateSubtitleOverlay();
+      updateTimelineStrip();
+      syncSubRailActiveHighlight(Math.floor(clampedSec * 1000));
+      if (autoPlay) el.player.play().catch(() => {});
+    };
+
+    if (el.player.readyState >= 1) {
+      applyImmediateSeek();
+    } else {
+      if (state.pendingMetaHandler) {
+        el.player.removeEventListener("loadedmetadata", state.pendingMetaHandler);
+        state.pendingMetaHandler = null;
+      }
+      const onMeta = () => {
+        state.pendingMetaHandler = null;
+        applyImmediateSeek();
+      };
+      state.pendingMetaHandler = onMeta;
+      el.player.addEventListener("loadedmetadata", onMeta, { once: true });
+    }
+    return;
+  }
+
+  if (state.activeEpisodeId === ep.id) {
+    await playClipAtIndex(safeClipIdx, safeTargetSec, { autoPlay });
+  } else {
+    await loadAndPlayEpisode(ep, safeClipIdx, safeTargetSec, { autoPlay });
+  }
 }
 
 /* ---------------- Subtitle Overlay & Left Rail ---------------- */
@@ -2217,6 +2291,33 @@ function renderRedoTagChips() {
   });
 }
 
+function updateComposerTimeUi() {
+  if (!el.composerTime) return;
+  const liveMs = el.player && el.player.src ? Math.floor((el.player.currentTime || 0) * 1000) : 0;
+  const displayMs = state.capturedLocked ? state.capturedMs : liveMs;
+  el.composerTime.textContent = formatMsPrecise(displayMs);
+  el.composerTime.classList.toggle("locked", Boolean(state.capturedLocked));
+}
+
+function captureCurrentNoteTime({ pauseVideo = false, announce = false } = {}) {
+  const ep = getActiveEpisode();
+  const clip = getActiveClip();
+  if (!ep || !clip) {
+    if (announce) showToast("请先打开要批注的视频片段");
+    return false;
+  }
+  if (pauseVideo && !el.player.paused) {
+    el.player.pause();
+  }
+  state.capturedMs = Math.floor((el.player.currentTime || 0) * 1000);
+  state.capturedLocked = true;
+  updateComposerTimeUi();
+  if (announce) {
+    showToast(`已锁定批注时间点：${formatMsPrecise(state.capturedMs)}`, 1800);
+  }
+  return true;
+}
+
 function enterQuickMark() {
   const ep = getActiveEpisode();
   const clip = getActiveClip();
@@ -2226,9 +2327,7 @@ function enterQuickMark() {
   }
   setReviewMode("note", true);
   state.wasPlayingBeforeMark = !el.player.paused;
-  if (state.wasPlayingBeforeMark) el.player.pause();
-  state.capturedMs = Math.floor((el.player.currentTime || 0) * 1000);
-  el.composerTime.textContent = formatMs(state.capturedMs);
+  captureCurrentNoteTime({ pauseVideo: state.wasPlayingBeforeMark, announce: false });
   if (el.sidebar.classList.contains("hidden")) {
     el.sidebar.classList.remove("hidden");
     el.btnToggleSidebar.textContent = "隐藏侧边栏";
@@ -2276,7 +2375,7 @@ function saveCurrentNote() {
     return;
   }
 
-  const ms = state.capturedMs > 0 ? state.capturedMs : Math.floor((el.player.currentTime || 0) * 1000);
+  const ms = state.capturedLocked ? state.capturedMs : Math.floor((el.player.currentTime || 0) * 1000);
   const mergedMs = getClipOffsetMs(ep, state.activeClipIndex) + ms;
 
   state.notes.push({
@@ -2294,13 +2393,14 @@ function saveCurrentNote() {
 
   el.noteInput.value = "";
   state.selectedTags.clear();
+  state.capturedLocked = false;
   state.capturedMs = 0;
-  el.composerTime.textContent = "00:00";
+  updateComposerTimeUi();
   renderTagChips();
   renderEpisodeFolders();
   renderNotes();
   persistReview();
-  showToast(`已记录批注：${ep.name} / ${clip.name} · ${formatMs(ms)}`);
+  showToast(`已记录批注：${ep.name} / ${clip.name} · ${formatMsPrecise(ms)}`);
 
   if (state.wasPlayingBeforeMark) {
     state.wasPlayingBeforeMark = false;
@@ -2327,36 +2427,73 @@ function renderNotes() {
   el.notesTitle.textContent = `修改批注 (${visible.length})`;
   el.notesList.innerHTML = "";
   if (visible.length === 0) {
-    el.notesList.innerHTML = `<div style="color:var(--muted); padding:18px 6px; text-align:center;">暂无批注，看片时按 <b>M</b> 即可打点记录</div>`;
+    el.notesList.innerHTML = `<div style="color:var(--muted); padding:18px 6px; text-align:center;">暂无批注，看片时按 <b>M</b> 或点「📍 抓取」即可打点定位</div>`;
     return;
   }
 
   visible.forEach((n) => {
+    const ep = state.episodeFolders.find((e) => e.name === n.episodeName);
     const card = document.createElement("div");
-    card.className = "note-card";
+    card.className = "note-card" + (state.activeNoteId === n.id ? " active-jump" : "");
     const clipLabel = n.clipFileName ? ` · ${n.clipFileName}` : "";
+    const showMerged =
+      (ep && ep.clips.length > 1) || (typeof n.mergedTimeMs === "number" && n.mergedTimeMs > (n.timeMs || 0));
+    const subMetaHtml = showMerged
+      ? `<div class="note-submeta">整集时间 ${formatMsPrecise(
+          typeof n.mergedTimeMs === "number" ? n.mergedTimeMs : n.timeMs
+        )}</div>`
+      : "";
     card.innerHTML = `
       <div class="note-head">
-        <button class="note-jump">${escapeHtml(n.episodeName)}${escapeHtml(clipLabel)} @ ${formatMs(
-      n.timeMs
-    )} ▶</button>
-        <button class="btn btn-red btn-sm">删除</button>
+        <button type="button" class="note-jump" title="点击定位并播放到该时间点">
+          <span class="note-jump-time">📍 ${formatMsPrecise(n.timeMs)}</span>
+          <span class="note-jump-clip">${escapeHtml(n.episodeName)}${escapeHtml(clipLabel)}</span>
+          <span class="note-jump-go">定位 ▶</span>
+        </button>
+        <button type="button" class="btn btn-red btn-sm">删除</button>
       </div>
+      ${subMetaHtml}
       ${n.tags ? `<div class="note-tags">[${escapeHtml(n.tags)}]</div>` : ""}
       <div class="note-text">${escapeHtml(n.comment || "（无文字说明）")}</div>
     `;
-    card.querySelector(".note-jump").onclick = async () => {
-      const ep = state.episodeFolders.find((e) => e.name === n.episodeName);
-      if (!ep) return;
-      let clipIdx = ep.clips.findIndex((c) => c.name === n.clipFileName);
-      if (clipIdx < 0) clipIdx = 0;
-      const jumpSec = Math.max(0, n.timeMs / 1000 - 1);
-      if (state.activeEpisodeId !== ep.id) {
-        await loadAndPlayEpisode(ep, clipIdx);
+
+    const jumpToThisNote = async () => {
+      const targetEp = state.episodeFolders.find((e) => e.name === n.episodeName);
+      if (!targetEp) {
+        showToast(`未找到分集「${n.episodeName}」（请先载入对应剧集文件夹）`);
+        return;
       }
-      await playClipAtIndex(clipIdx, jumpSec);
+      let clipIdx = n.clipFileName ? targetEp.clips.findIndex((c) => c.name === n.clipFileName) : -1;
+      if (clipIdx < 0 && typeof n.clipIndex === "number" && n.clipIndex >= 0 && n.clipIndex < targetEp.clips.length) {
+        clipIdx = n.clipIndex;
+      }
+      if (clipIdx < 0) clipIdx = 0;
+      const targetClip = targetEp.clips[clipIdx];
+      const targetSec = Math.max(0, (n.timeMs || 0) / 1000);
+
+      state.activeNoteId = n.id;
+      el.notesList.querySelectorAll(".note-card.active-jump").forEach((elCard) => {
+        elCard.classList.remove("active-jump");
+      });
+      card.classList.add("active-jump");
+
+      await seekToEpisodeClipTime(targetEp, clipIdx, targetSec, { autoPlay: true });
+      showToast(
+        `已定位：${targetEp.name}${targetClip ? ` · ${targetClip.name}` : ""} @ ${formatMsPrecise(n.timeMs)}`,
+        2000
+      );
     };
-    card.querySelector(".btn-red").onclick = () => {
+
+    card.querySelector(".note-jump").onclick = (e) => {
+      e.stopPropagation();
+      jumpToThisNote();
+    };
+    card.onclick = () => {
+      jumpToThisNote();
+    };
+    card.querySelector(".btn-red").onclick = (e) => {
+      e.stopPropagation();
+      if (state.activeNoteId === n.id) state.activeNoteId = "";
       state.notes = state.notes.filter((x) => x.id !== n.id);
       renderEpisodeFolders();
       renderNotes();
@@ -2464,14 +2601,17 @@ function renderRedos() {
     `;
     card.querySelector(".redo-jump").onclick = async () => {
       const ep = state.episodeFolders.find((e) => e.name === r.episodeName);
-      if (!ep) return;
-      let clipIdx = ep.clips.findIndex((c) => c.name === r.clipFileName);
-      if (clipIdx < 0) clipIdx = 0;
-      const jumpSec = r.fullClip ? 0 : Math.max(0, (r.startMs || 0) / 1000 - 0.5);
-      if (state.activeEpisodeId !== ep.id) {
-        await loadAndPlayEpisode(ep, clipIdx);
+      if (!ep) {
+        showToast(`未找到分集「${r.episodeName}」（请先载入对应剧集文件夹）`);
+        return;
       }
-      await playClipAtIndex(clipIdx, jumpSec);
+      let clipIdx = r.clipFileName ? ep.clips.findIndex((c) => c.name === r.clipFileName) : -1;
+      if (clipIdx < 0 && typeof r.clipIndex === "number" && r.clipIndex >= 0 && r.clipIndex < ep.clips.length) {
+        clipIdx = r.clipIndex;
+      }
+      if (clipIdx < 0) clipIdx = 0;
+      const jumpSec = r.fullClip ? 0 : Math.max(0, (r.startMs || 0) / 1000);
+      await seekToEpisodeClipTime(ep, clipIdx, jumpSec, { autoPlay: true });
     };
     const btns = card.querySelectorAll(".note-head .btn-xs");
     btns[0].onclick = () => {
@@ -2531,7 +2671,11 @@ function copyReviewSummary() {
     for (const item of items) {
       const tagStr = item.tags ? `[${item.tags}] ` : "";
       const clipStr = item.clipFileName ? `(${item.clipFileName}) ` : "";
-      lines.push(`  - ${clipStr}${formatMs(item.timeMs)} ${tagStr}${item.comment || ""}`);
+      const mergedStr =
+        typeof item.mergedTimeMs === "number" && item.mergedTimeMs > (item.timeMs || 0)
+          ? `（整集 ${formatMsPrecise(item.mergedTimeMs)}）`
+          : "";
+      lines.push(`  - ${clipStr}${formatMsPrecise(item.timeMs)}${mergedStr} ${tagStr}${item.comment || ""}`);
     }
     lines.push("");
   }
@@ -3477,13 +3621,46 @@ function bindEvents() {
     renderRedos();
   });
 
+  if (el.btnCaptureNoteTime) {
+    el.btnCaptureNoteTime.addEventListener("click", () => {
+      captureCurrentNoteTime({ pauseVideo: false, announce: true });
+    });
+  }
   el.btnMinus1s.addEventListener("click", () => {
+    const clip = getActiveClip();
+    if (!state.capturedLocked) {
+      state.capturedMs = el.player && el.player.src ? Math.floor((el.player.currentTime || 0) * 1000) : 0;
+      state.capturedLocked = true;
+    }
     state.capturedMs = Math.max(0, state.capturedMs - 1000);
-    el.composerTime.textContent = formatMs(state.capturedMs);
+    updateComposerTimeUi();
+    if (clip && el.player && el.player.src && el.player.readyState >= 1) {
+      el.player.currentTime = state.capturedMs / 1000;
+      updateSubtitleOverlay();
+    }
   });
   el.btnPlus1s.addEventListener("click", () => {
-    state.capturedMs += 1000;
-    el.composerTime.textContent = formatMs(state.capturedMs);
+    const clip = getActiveClip();
+    if (!state.capturedLocked) {
+      state.capturedMs = el.player && el.player.src ? Math.floor((el.player.currentTime || 0) * 1000) : 0;
+      state.capturedLocked = true;
+    }
+    const maxMs =
+      (clip && clip.duration ? Math.round(clip.duration * 1000) : 0) ||
+      (el.player && Number.isFinite(el.player.duration) && el.player.duration > 0
+        ? Math.round(el.player.duration * 1000)
+        : Infinity);
+    state.capturedMs = Math.min(maxMs, state.capturedMs + 1000);
+    updateComposerTimeUi();
+    if (clip && el.player && el.player.src && el.player.readyState >= 1) {
+      el.player.currentTime = state.capturedMs / 1000;
+      updateSubtitleOverlay();
+    }
+  });
+  el.noteInput.addEventListener("focus", () => {
+    if (!state.capturedLocked && getActiveClip()) {
+      captureCurrentNoteTime({ pauseVideo: false, announce: false });
+    }
   });
   el.btnQuoteSub.addEventListener("click", () => {
     const subTxt = (el.subZh.textContent || el.subOrig.textContent || "").trim();
@@ -3728,6 +3905,7 @@ function init() {
   el.btnSubRailScope.textContent = state.subRailScope === "episode" ? "范围：本集全部" : "范围：仅当前段";
   applySubtitleVisualPrefs();
   renderSubOffsetUi();
+  updateComposerTimeUi();
   updateExportButtonLabel();
   renderTagChips();
   renderRedoTagChips();
