@@ -147,7 +147,7 @@ function computeVocalEnvelope(audio, sampleRate = 16000) {
   if (numFrames < 5) return null;
 
   const rms = new Float32Array(numFrames);
-  let prevSample = 0;
+  let prevSample = audio[0] || 0;
   for (let f = 0; f < numFrames; f++) {
     const base = f * frameSamples;
     let sumSq = 0;
@@ -216,6 +216,25 @@ function getCueThresholdStats(env, fStart, fEnd) {
   return { active, onsetThresh, cueRef, cuePeak };
 }
 
+function startsBelowOnset(smooth, fStart, fEnd, onsetThresh) {
+  if (smooth[fStart] < onsetThresh) return true;
+  if (fStart + 1 <= fEnd && smooth[fStart + 1] < onsetThresh) return true;
+  if (fStart <= 1 && fStart + 2 <= fEnd && smooth[fStart + 2] < onsetThresh) return true;
+  return false;
+}
+
+function getOnsetScanStart(smooth, fStart, fEnd, onsetThresh) {
+  if (fStart === 0 && smooth[0] >= onsetThresh) {
+    if (fStart + 2 <= fEnd && smooth[1] >= onsetThresh && smooth[2] < onsetThresh) {
+      return 2;
+    }
+    if (fStart + 1 <= fEnd && smooth[1] < onsetThresh) {
+      return 1;
+    }
+  }
+  return fStart;
+}
+
 function ensureMonotonicCues(cues) {
   if (!Array.isArray(cues) || cues.length === 0) return [];
   const out = cues.map((c) => ({ ...c }));
@@ -271,9 +290,10 @@ export function alignCuesToAudioOnset(cues, audio, sampleRate = 16000, precomput
     let newEnd = end;
 
     if (active) {
-      if (smooth[fStart] < onsetThresh) {
+      if (startsBelowOnset(smooth, fStart, fEnd, onsetThresh)) {
+        const scanStart = getOnsetScanStart(smooth, fStart, fEnd, onsetThresh);
         let onsetFrame = -1;
-        for (let f = fStart; f <= fEnd; f++) {
+        for (let f = scanStart; f <= fEnd; f++) {
           const hasThree =
             f + 2 <= fEnd &&
             smooth[f] >= onsetThresh &&
@@ -368,8 +388,9 @@ export function splitAndAlignCues(cues, audio, sampleRate = 16000) {
       const { active, onsetThresh } = getCueThresholdStats(env, fStart, fEnd);
 
       if (active) {
-        if (smooth[fStart] < onsetThresh) {
-          for (let f = fStart; f <= fEnd; f++) {
+        if (startsBelowOnset(smooth, fStart, fEnd, onsetThresh)) {
+          const scanStart = getOnsetScanStart(smooth, fStart, fEnd, onsetThresh);
+          for (let f = scanStart; f <= fEnd; f++) {
             const hasOnset =
               (f + 2 <= fEnd &&
                 smooth[f] >= onsetThresh &&
@@ -486,4 +507,327 @@ export function splitAndAlignCues(cues, audio, sampleRate = 16000) {
   }
 
   return env ? alignCuesToAudioOnset(expanded, audio, sampleRate, env) : ensureMonotonicCues(expanded);
+}
+
+const TRAILING_PUNCT_ONLY_RE = /^[,.;:!?。，！？…\u2014\u2013)\]"'»]+$/;
+const OPENING_PUNCT_ONLY_RE = /^[¿¡(\["'«]+$/;
+const WORD_HALLUCINATION_RE = /^(\[[^\]]{1,28}\]|\([^)]{1,28}\)|♪+|…+|\.+|-+|_+)$/i;
+const ABBR_END_RE = /\b(Mr|Mrs|Ms|Dr|Prof|Sr|Sra|Srta|St|vs|etc)\.$/i;
+
+function getWordCharLen(text) {
+  const stripped = String(text || "").replace(/[\s,.;:!?。，！？…\u2014\u2013¿¡()\[\]"'«»]/g, "");
+  return Math.max(1, stripped.length);
+}
+
+function estNormalWordDur(text) {
+  const len = getWordCharLen(text);
+  if (isCjkDominant(text)) {
+    return Math.min(0.85, Math.max(0.24, len * 0.22 + 0.12));
+  }
+  return Math.min(0.75, Math.max(0.26, len * 0.085 + 0.16));
+}
+
+function maxPlausibleWordDur(text) {
+  const len = getWordCharLen(text);
+  if (isCjkDominant(text)) {
+    return Math.max(0.9, len * 0.30 + 0.30);
+  }
+  return Math.max(0.85, len * 0.13 + 0.28);
+}
+
+function isSentenceEndWord(text) {
+  const t = String(text || "").trim();
+  if (!/[.!?。！？…]$/.test(t)) return false;
+  if (ABBR_END_RE.test(t)) return false;
+  return true;
+}
+
+function findQuietOnsetInRange(env, rangeStart, rangeEnd) {
+  if (!env || rangeEnd <= rangeStart + 0.12) return -1;
+  const { smooth, numFrames, frameSec } = env;
+  const fStart = Math.max(0, Math.min(numFrames - 1, Math.floor(rangeStart / frameSec)));
+  const fEnd = Math.max(fStart, Math.min(numFrames - 1, Math.ceil(rangeEnd / frameSec)));
+  if (fEnd <= fStart + 1) return -1;
+
+  const { active, onsetThresh } = getCueThresholdStats(env, fStart, fEnd);
+  if (!active) return -1;
+  if (!startsBelowOnset(smooth, fStart, fEnd, onsetThresh)) return -1;
+
+  const scanStart = getOnsetScanStart(smooth, fStart, fEnd, onsetThresh);
+
+  for (let f = scanStart; f <= fEnd; f++) {
+    const hasThree =
+      f + 2 <= fEnd &&
+      smooth[f] >= onsetThresh &&
+      smooth[f + 1] >= onsetThresh &&
+      smooth[f + 2] >= onsetThresh;
+    const hasTwoStrong =
+      f + 1 <= fEnd &&
+      smooth[f] >= onsetThresh * 1.5 &&
+      smooth[f + 1] >= onsetThresh * 1.5;
+    if (hasThree || hasTwoStrong) {
+      const onsetSec = f * frameSec;
+      if (onsetSec >= rangeStart + 0.10) {
+        return onsetSec;
+      }
+      return -1;
+    }
+  }
+  return -1;
+}
+
+function findLoudestWindow(env, rangeStart, rangeEnd, windowDur) {
+  const { smooth, numFrames, frameSec } = env;
+  const fStart = Math.max(0, Math.min(numFrames - 1, Math.floor(rangeStart / frameSec)));
+  const fEnd = Math.max(fStart, Math.min(numFrames - 1, Math.ceil(rangeEnd / frameSec)));
+  const winFrames = Math.max(1, Math.round(windowDur / frameSec));
+  if (fEnd - fStart + 1 <= winFrames) return null;
+
+  let curSum = 0;
+  for (let i = 0; i < winFrames; i++) {
+    curSum += smooth[fStart + i];
+  }
+  let bestSum = curSum;
+  let bestStartF = fStart;
+
+  for (let f = fStart + 1; f + winFrames - 1 <= fEnd; f++) {
+    curSum += smooth[f + winFrames - 1] - smooth[f - 1];
+    if (curSum > bestSum) {
+      bestSum = curSum;
+      bestStartF = f;
+    }
+  }
+
+  const candStart = Math.max(rangeStart, bestStartF * frameSec);
+  const candEnd = Math.min(rangeEnd, candStart + windowDur);
+  return [candStart, Math.max(candStart + 0.18, candEnd)];
+}
+
+/**
+ * Group Whisper word-level cross-attention timestamp chunks into crisp sentence
+ * subtitle cues, de-stretching any leading/trailing DTW over-extensions caused
+ * by intro BGM or mid-clip silences.
+ *
+ * @param {Array<{text?: string, timestamp?: [number|null, number|null]}>} wordChunks
+ * @param {Float32Array | null} audio
+ * @param {number} [sampleRate=16000]
+ * @param {number} [durationSec=0]
+ * @returns {Array<{start: number, end: number, text: string}>}
+ */
+export function groupWordChunksIntoCues(wordChunks, audio, sampleRate = 16000, durationSec = 0) {
+  if (!Array.isArray(wordChunks) || wordChunks.length === 0) return [];
+
+  // Step A: Normalize & merge punctuation
+  const words = [];
+  let pendingPrefix = "";
+  let pendingPrefixStart = null;
+
+  for (let i = 0; i < wordChunks.length; i++) {
+    const raw = wordChunks[i];
+    const clean = String(raw?.text || "")
+      .replace(/<\|[^|>]+\|>/g, " ")
+      .replace(/\uFFFD/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean) continue;
+
+    const ts = Array.isArray(raw?.timestamp) ? raw.timestamp : [null, null];
+    const rawStart = typeof ts[0] === "number" && Number.isFinite(ts[0]) ? Math.max(0, ts[0]) : null;
+    const rawEnd = typeof ts[1] === "number" && Number.isFinite(ts[1]) ? Math.max(0, ts[1]) : null;
+
+    if (TRAILING_PUNCT_ONLY_RE.test(clean)) {
+      if (words.length > 0) {
+        const prev = words[words.length - 1];
+        prev.text = `${prev.text}${clean}`;
+        if (rawEnd !== null && rawEnd > prev.end) {
+          prev.end = durationSec > 0 ? Math.min(durationSec + 0.25, rawEnd) : rawEnd;
+        }
+      }
+      continue;
+    }
+
+    if (OPENING_PUNCT_ONLY_RE.test(clean)) {
+      pendingPrefix += clean;
+      if (pendingPrefixStart === null && rawStart !== null) {
+        pendingPrefixStart = rawStart;
+      }
+      continue;
+    }
+
+    if (WORD_HALLUCINATION_RE.test(clean)) {
+      pendingPrefix = "";
+      pendingPrefixStart = null;
+      continue;
+    }
+
+    const prevEnd = words.length > 0 ? words[words.length - 1].end : 0;
+    let wStart = rawStart !== null ? rawStart : prevEnd;
+    if (pendingPrefixStart !== null && pendingPrefixStart < wStart) {
+      wStart = pendingPrefixStart;
+    }
+    if (wStart < prevEnd) wStart = prevEnd;
+
+    let wEnd = rawEnd;
+    if (wEnd === null) {
+      let nextValidStart = null;
+      for (let j = i + 1; j < wordChunks.length; j++) {
+        const nts = wordChunks[j]?.timestamp;
+        if (Array.isArray(nts) && typeof nts[0] === "number" && Number.isFinite(nts[0]) && nts[0] > wStart) {
+          nextValidStart = nts[0];
+          break;
+        }
+      }
+      wEnd =
+        nextValidStart !== null
+          ? nextValidStart
+          : Math.min(durationSec > 0 ? durationSec : wStart + 0.5, wStart + 0.5);
+    }
+
+    if (durationSec > 0) {
+      wEnd = Math.min(durationSec + 0.25, wEnd);
+    }
+    if (wEnd <= wStart) {
+      wEnd = wStart + 0.18;
+    }
+
+    const finalText = pendingPrefix ? `${pendingPrefix}${clean}` : clean;
+    pendingPrefix = "";
+    pendingPrefixStart = null;
+
+    words.push({
+      text: finalText,
+      start: wStart,
+      end: wEnd
+    });
+  }
+
+  if (words.length === 0) return [];
+
+  // Step B: De-stretch Whisper DTW stretched words
+  const env = computeVocalEnvelope(audio, sampleRate);
+
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const dur = w.end - w.start;
+    const maxDur = maxPlausibleWordDur(w.text);
+    const targetDur = estNormalWordDur(w.text);
+
+    if (dur > maxDur) {
+      if (words.length === 1) {
+        if (env) {
+          const burst = findLoudestWindow(env, w.start, w.end, targetDur);
+          if (burst) {
+            w.start = burst[0];
+            w.end = burst[1];
+          }
+        } else if (w.start <= 0.05) {
+          w.start = Math.max(w.start, w.end - targetDur);
+        }
+      } else if (
+        i === 0 ||
+        isSentenceEndWord(words[i - 1].text) ||
+        (w.start <= 0.05 && words[i + 1] && words[i + 1].start - w.end <= 0.2)
+      ) {
+        const onset = env ? findQuietOnsetInRange(env, w.start, Math.max(w.start, w.end - 0.15)) : -1;
+        if (onset >= 0 && w.end - onset >= 0.18 && w.end - onset <= maxDur * 1.15) {
+          w.start = onset;
+        } else {
+          w.start = Math.max(w.start, w.end - targetDur);
+        }
+      } else if (i === words.length - 1 || isSentenceEndWord(w.text)) {
+        w.end = Math.min(w.end, w.start + Math.max(targetDur, 0.45));
+      } else {
+        if (words[i + 1] && words[i + 1].start - w.end <= 0.15) {
+          w.start = Math.max(w.start, w.end - targetDur);
+        } else {
+          w.end = Math.min(w.end, w.start + Math.max(targetDur, 0.45));
+        }
+      }
+    } else if (i === 0 && w.start <= 0.05 && env) {
+      const onset = findQuietOnsetInRange(env, w.start, Math.max(w.start, w.end - 0.15));
+      if (onset >= 0.12 && w.end - onset >= 0.18) {
+        w.start = onset;
+      }
+    }
+
+    // Keep monotonic invariant with previous word if adjusted
+    if (i > 0 && w.start < words[i - 1].end) {
+      w.start = Math.min(w.end - 0.12, words[i - 1].end);
+      if (w.start < 0) w.start = 0;
+    }
+  }
+
+  // Step C: Group words into crisp sentence cues
+  const rawCues = [];
+  let buf = [];
+  let bufText = "";
+
+  const flushBuf = () => {
+    if (buf.length === 0) return;
+    rawCues.push({
+      start: buf[0].start,
+      end: buf[buf.length - 1].end,
+      text: bufText.trim()
+    });
+    buf = [];
+    bufText = "";
+  };
+
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (buf.length > 0) {
+      const prev = buf[buf.length - 1];
+      const gap = w.start - prev.end;
+      const hasClausePunct = /[,;:\uFF0C\uFF1B\uFF1A—–]$/.test(prev.text);
+      const maxLen = isCjkDominant(bufText) ? 26 : 66;
+      const span = prev.end - buf[0].start;
+
+      const shouldFlush =
+        gap >= 0.45 ||
+        (gap >= 0.28 && (hasClausePunct || buf.length >= 4 || bufText.length >= 28)) ||
+        (buf.length >= 2 && bufText.length + 1 + w.text.length > maxLen) ||
+        buf.length >= 13 ||
+        (span >= 5.2 && (hasClausePunct || gap >= 0.12 || buf.length >= 6));
+
+      if (shouldFlush) {
+        flushBuf();
+      }
+    }
+
+    buf.push(w);
+    bufText = buf.length === 1 ? w.text : joinSmartPieces(bufText, w.text);
+
+    if (isSentenceEndWord(w.text)) {
+      flushBuf();
+    }
+  }
+  flushBuf();
+
+  if (rawCues.length === 0) return [];
+
+  // Step D: Finalize readable non-early timestamps
+  const finalCues = [];
+  for (let i = 0; i < rawCues.length; i++) {
+    const cur = rawCues[i];
+    const nextStart = i + 1 < rawCues.length ? rawCues[i + 1].start : Infinity;
+    const maxByDur = durationSec > 0 ? durationSec + 0.15 : Infinity;
+    const maxByNext = Number.isFinite(nextStart) ? Math.max(cur.start + 0.1, nextStart - 0.02) : Infinity;
+
+    let end = Math.min(cur.end + 0.15, maxByNext, maxByDur);
+    const minEnd = Math.min(cur.start + 0.35, Number.isFinite(nextStart) ? nextStart : Infinity);
+    if (end < minEnd) {
+      end = minEnd;
+    }
+    if (end <= cur.start) {
+      end = cur.start + 0.3;
+    }
+
+    finalCues.push({
+      start: cur.start,
+      end,
+      text: cur.text
+    });
+  }
+
+  return ensureMonotonicCues(finalCues);
 }

@@ -267,6 +267,10 @@ export async function extractAudio16kMono(file, { vocalEnhance = true } = {}) {
   // Return a clean copy so the underlying buffer can be transferred cleanly to the Worker
   let samples = new Float32Array(mono);
   if (vocalEnhance) {
+    const fadeLen = Math.min(160, samples.length);
+    for (let i = 0; i < fadeLen; i++) {
+      samples[i] *= i / fadeLen;
+    }
     normalizeVocalPcm(samples);
   }
   if (audioDelaySec > 0) {

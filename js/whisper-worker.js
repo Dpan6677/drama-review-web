@@ -1,10 +1,22 @@
 import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1";
-import { splitAndAlignCues } from "./audio-aligner.js";
+import { splitAndAlignCues, groupWordChunksIntoCues } from "./audio-aligner.js?v=20";
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
 
+const TIMESTAMPED_MODEL_MAP = {
+  "onnx-community/whisper-tiny": "onnx-community/whisper-tiny_timestamped",
+  "onnx-community/whisper-base": "onnx-community/whisper-base_timestamped",
+  "onnx-community/whisper-small": "onnx-community/whisper-small_timestamped",
+  "onnx-community/whisper-large-v3-turbo": "onnx-community/whisper-large-v3-turbo_timestamped"
+};
+
+function resolveModelId(model) {
+  return TIMESTAMPED_MODEL_MAP[model] || model;
+}
+
 let currentModelId = null;
+let currentSupportsWordTs = false;
 let currentRemoteHost = "";
 let currentDevice = null;
 let transcriber = null;
@@ -124,6 +136,7 @@ async function loadPipelineOnHost(host, model, forceWasm, progressCallback) {
 }
 
 async function ensureModel({ model, mirror = false, forceWasm = true }) {
+  const resolvedModel = resolveModelId(model);
   const hosts = mirror
     ? ["https://hf-mirror.com/", "https://huggingface.co/"]
     : ["https://huggingface.co/", "https://hf-mirror.com/"];
@@ -134,7 +147,7 @@ async function ensureModel({ model, mirror = false, forceWasm = true }) {
 
   if (
     transcriber &&
-    currentModelId === model &&
+    currentModelId === resolvedModel &&
     deviceMatches &&
     (currentRemoteHost === hosts[0] || !mirror)
   ) {
@@ -149,6 +162,7 @@ async function ensureModel({ model, mirror = false, forceWasm = true }) {
     }
   }
   transcriber = null;
+  currentSupportsWordTs = false;
 
   const progressCallback = makeProgressCallback();
   let lastErr = null;
@@ -156,10 +170,11 @@ async function ensureModel({ model, mirror = false, forceWasm = true }) {
   for (let i = 0; i < hosts.length; i++) {
     const host = hosts[i];
     try {
-      const { pipe, deviceUsed } = await loadPipelineOnHost(host, model, forceWasm, progressCallback);
+      const { pipe, deviceUsed } = await loadPipelineOnHost(host, resolvedModel, forceWasm, progressCallback);
       transcriber = pipe;
       currentDevice = deviceUsed;
-      currentModelId = model;
+      currentModelId = resolvedModel;
+      currentSupportsWordTs = resolvedModel.endsWith("_timestamped");
       currentRemoteHost = host;
 
       self.postMessage({
@@ -286,25 +301,49 @@ function isGarbledOutput(cues, duration, rawText) {
 
 async function runTranscribe({ model, mirror, audio, language, durationSec, forceWasm = true }) {
   await ensureModel({ model, mirror, forceWasm: Boolean(forceWasm) });
-  const options = {
+  const baseOptions = {
     task: "transcribe",
-    return_timestamps: true,
     condition_on_previous_text: false
   };
   if (audio && audio.length > 29 * 16000) {
-    options.chunk_length_s = 30;
-    options.stride_length_s = 5;
+    baseOptions.chunk_length_s = 30;
+    baseOptions.stride_length_s = 5;
   }
   const normLang = normalizeLanguage(language);
-  if (normLang) options.language = normLang;
+  if (normLang) baseOptions.language = normLang;
+
+  const runOnce = async (pipe) => {
+    if (currentSupportsWordTs) {
+      try {
+        const outWord = await pipe(audio, { ...baseOptions, return_timestamps: "word" });
+        if (Array.isArray(outWord?.chunks) && outWord.chunks.length > 0) {
+          let wordCues = groupWordChunksIntoCues(outWord.chunks, audio, 16000, durationSec || 0);
+          wordCues = wordCues.filter((c) => !isFilteredCueText(c.text));
+          if (wordCues.length > 0 || !cleanText(outWord?.text)) {
+            return { out: outWord, cues: wordCues, usedWordTs: true };
+          }
+        }
+      } catch (wordErr) {
+        console.warn("Word-level timestamps failed, falling back to segment timestamps:", wordErr);
+      }
+    }
+
+    const outSeg = await pipe(audio, { ...baseOptions, return_timestamps: true });
+    let segCues = normalizeChunks(outSeg, durationSec || 0);
+    if (segCues.length > 0) {
+      segCues = splitAndAlignCues(segCues, audio, 16000);
+    }
+    return { out: outSeg, cues: segCues, usedWordTs: false };
+  };
 
   let out;
   let cues = [];
   let needWasmRetry = false;
 
   try {
-    out = await transcriber(audio, options);
-    cues = normalizeChunks(out, durationSec || 0);
+    const res = await runOnce(transcriber);
+    out = res.out;
+    cues = res.cues;
     if (currentDevice === "webgpu" && isGarbledOutput(cues, durationSec || 0, out?.text)) {
       needWasmRetry = true;
     }
@@ -324,12 +363,9 @@ async function runTranscribe({ model, mirror, audio, language, durationSec, forc
       message: "WebGPU 推理异常，切换 WASM 重跑本段..."
     });
     await ensureModel({ model, mirror, forceWasm: true });
-    out = await transcriber(audio, options);
-    cues = normalizeChunks(out, durationSec || 0);
-  }
-
-  if (cues.length > 0) {
-    cues = splitAndAlignCues(cues, audio, 16000);
+    const res = await runOnce(transcriber);
+    out = res.out;
+    cues = res.cues;
   }
 
   return cues;
