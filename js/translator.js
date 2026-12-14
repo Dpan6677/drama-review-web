@@ -1,7 +1,7 @@
-const CACHE_KEY = "drama_pure_trans_cache_v3";
-const CONCURRENCY = 3;
+const CACHE_KEY = "drama_pure_trans_cache_v4";
+const CONCURRENCY = 2;
 const MAX_CACHE_ENTRIES = 3000;
-const CHANNEL_COOLDOWN_MS = 20000;
+const CHANNEL_COOLDOWN_MS = 15000;
 
 let memCache = null;
 
@@ -44,14 +44,26 @@ export function getLastTranslateStats() {
   return { ...lastTranslateStats };
 }
 
-function isNonLatinTarget(targetLang) {
-  const base = String(targetLang || "").split(/[-_]/)[0].toLowerCase();
-  return base === "zh" || base === "ja" || base === "ko" || base === "ru" || base === "ar" || base === "th";
-}
-
 const ACRONYM_ONLY_RE = /^(OK|VIP|CEO|AI|TV|DJ|ID|APP|DNA|SOS|PDF|PPT)$/i;
-const EN_LEAK_WORDS_RE =
-  /\b(the|and|you|your|don't|can't|won't|isn't|aren't|didn't|what|why|where|when|this|that|with|from|have|will|would|could|should|please|sorry|stop|wait|leave|because|really|never|always|nothing|everything)\b/i;
+const EN_FUNCTION_WORDS_RE =
+  /\b(the|and|you|your|that|this|with|from|have|will|would|could|should|what|why|where|when|please|sorry|stop|wait|leave|because|really|never|always|nothing|everything|don't|can't|won't|isn't|aren't|didn't)\b/gi;
+
+export function normalizeSourceForTranslate(text) {
+  let out = String(text || "")
+    .replace(/([¿¡])\s+/g, "$1")
+    .replace(/\s+([?!.,;:])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!out) return "";
+
+  const hasLower = /[a-záéíóúüñ]/.test(out);
+  const upperLetters = (out.match(/[A-ZÁÉÍÓÚÜÑ]/g) || []).length;
+  if (out.length >= 6 && !hasLower && upperLetters >= 4 && !ACRONYM_ONLY_RE.test(out)) {
+    const lower = out.toLowerCase();
+    out = lower.replace(/([a-záéíóúüñ])/, (m) => m.toUpperCase());
+  }
+  return out;
+}
 
 export function isSuspiciousTranslation(orig, tr, targetLang) {
   const o = String(orig || "").trim();
@@ -62,30 +74,14 @@ export function isSuspiciousTranslation(orig, tr, targetLang) {
   if (/MYMEMORY WARNING|QUERY LENGTH LIMIT/i.test(t)) return true;
 
   const base = String(targetLang || "zh-CN").split(/[-_]/)[0].toLowerCase();
-  const origHasLatinWords = /[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/.test(o);
+  const origHasLatinWords = /[A-Za-zÀ-ÖØ-öø-ÿ]{3,}/.test(o);
   const isAcronym = ACRONYM_ONLY_RE.test(o);
 
-  if (base === "zh") {
+  if (base === "zh" && origHasLatinWords && !isAcronym) {
     const hanziCount = (t.match(/[\u4e00-\u9fff]/g) || []).length;
-    const latinWords = t.match(/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/g) || [];
-    const latinLetters = (t.match(/[A-Za-zÀ-ÖØ-öø-ÿ]/g) || []).length;
-
-    if (origHasLatinWords && !isAcronym && hanziCount === 0) return true;
-    if (latinWords.length >= 2 && latinLetters > hanziCount * 2) return true;
-    if (latinWords.length >= 2 && EN_LEAK_WORDS_RE.test(t)) return true;
-    if (/[¿¡]/.test(t) && latinWords.length > 0) return true;
-    return false;
-  }
-
-  if (isNonLatinTarget(targetLang) && origHasLatinWords && !isAcronym) {
-    const targetScriptRe = {
-      ja: /[\u3040-\u30ff\u4e00-\u9fff]/,
-      ko: /[\uac00-\ud7af]/,
-      ru: /[\u0400-\u04FF]/,
-      ar: /[\u0600-\u06FF]/,
-      th: /[\u0E00-\u0E7F]/
-    }[base];
-    if (targetScriptRe && !targetScriptRe.test(t)) return true;
+    if (hanziCount === 0) return true;
+    const fnWordHits = (t.match(EN_FUNCTION_WORDS_RE) || []).length;
+    if (fnWordHits >= 3) return true;
   }
 
   return false;
@@ -95,17 +91,11 @@ function parseCacheKey(key) {
   const firstIdx = key.indexOf("::");
   if (firstIdx < 0) return null;
   const secondIdx = key.indexOf("::", firstIdx + 2);
-  if (secondIdx >= 0) {
-    return {
-      sl: key.slice(0, firstIdx),
-      tl: key.slice(firstIdx + 2, secondIdx),
-      orig: key.slice(secondIdx + 2)
-    };
-  }
+  if (secondIdx < 0) return null;
   return {
-    sl: "",
-    tl: key.slice(0, firstIdx),
-    orig: key.slice(firstIdx + 2)
+    sl: key.slice(0, firstIdx),
+    tl: key.slice(firstIdx + 2, secondIdx),
+    orig: key.slice(secondIdx + 2)
   };
 }
 
@@ -121,7 +111,11 @@ function loadCache() {
   let changed = false;
   for (const key of Object.keys(memCache)) {
     const parsed = parseCacheKey(key);
-    if (!parsed) continue;
+    if (!parsed) {
+      delete memCache[key];
+      changed = true;
+      continue;
+    }
     const val = memCache[key];
     if (typeof val !== "string" || isSuspiciousTranslation(parsed.orig, val, parsed.tl)) {
       delete memCache[key];
@@ -146,7 +140,7 @@ function saveCache() {
       localStorage.setItem(CACHE_KEY, JSON.stringify(memCache));
     }
   } catch {
-    // Ignore quota exceeded or missing localStorage in non-browser runtimes
+    // Ignore quota exceeded or non-browser runtimes
   }
 }
 
@@ -155,8 +149,10 @@ export function clearCachedLines(lines, targetLang) {
   const cache = loadCache();
   const targetSet = new Set();
   for (const line of lines || []) {
-    const trimmed = String(line || "").trim();
-    if (trimmed) targetSet.add(trimmed);
+    const raw = String(line || "").trim();
+    const norm = normalizeSourceForTranslate(raw);
+    if (raw) targetSet.add(raw);
+    if (norm) targetSet.add(norm);
   }
   if (targetSet.size === 0) return;
 
@@ -172,64 +168,28 @@ export function clearCachedLines(lines, targetLang) {
   if (removed) saveCache();
 }
 
-const ES_WORDS_RE =
-  /\b(que|de|la|el|los|las|un|una|por|para|con|como|pero|sobre|entre|desde|hasta|porque|cuando|donde|quien|cual|todo|toda|todos|todas|nada|nadie|algo|alguien|siempre|nunca|aqui|alli|ahora|hoy|ayer|manana|muy|mas|menos|bien|mal|mucho|mucha|poco|yo|tu|usted|ella|nosotros|ellos|ellas|te|se|nos|le|les|lo|mis|tus|su|sus|esto|esta|ese|esa|eso|es|fue|soy|eres|somos|estoy|estas|estan|tengo|tienes|tiene|tenemos|quiero|quieres|quiere|puedo|puedes|puede|voy|vas|va|vamos|van|ven|vete|dime|mira|escucha|espera|deja|dejame|sueltame|callate|basta|perdon|disculpa|gracias|hola|adios|siento|amo|senor|senora|senorita|jefe|papa|mama|hijo|hija|hermano|hermana|esposo|esposa|amor|vida|casa|dinero|verdad|mentira|culpa|claro|listo|dale|oye|calma|cuidado|idiota|maldito|maldita|bastardo|largate|imposible|tranquilo|tranquila|seguro|segura|crees|sabes|entiendo|necesito|importa|pasa|paso|hizo|hacer|decir|saber|poder|querer|tener|volver|salir|entrar)\b/gi;
-const ES_SUFFIX_RE = /\b[a-z]+(cion|sion|miento|ando|iendo|aste|iste|aron|ieron)\b/gi;
+const ES_EMERGENCY_WORDS_RE =
+  /\b(que|porque|pero|para|como|por|los|las|una|donde|cuando|quien|todo|nada|siempre|nunca|ahora|muy|estoy|estas|tengo|tienes|quiero|quieres|puedo|vamos|vete|dime|mira|espera|dejame|callate|basta|perdon|gracias|hola|adios|siento|senor|senora|verdad|mentira|culpa|claro|listo|largate)\b/i;
 
-const EN_WORDS_RE =
-  /\b(the|and|you|your|yours|that|this|these|those|with|from|do|does|did|done|doing|alone|have|has|had|will|would|could|should|can|cant|dont|doesnt|didnt|wont|isnt|arent|wasnt|werent|what|when|where|why|who|how|are|is|was|were|been|being|not|but|for|out|about|into|over|after|before|just|like|know|think|want|need|come|go|get|got|make|take|give|tell|say|said|please|sorry|thank|thanks|hello|hey|stop|wait|leave|love|money|truth|lie|boss|sir|madam|husband|wife|baby|honey|darling|really|never|always|nothing|everything|someone|anyone|because|right|wrong|here|there|now|today|tomorrow|my|our|their|his|her|she|he|they|them|him|we|us|its|im|youre|hes|shes|theyre|ive|youve)\b/gi;
-const EN_CONTRACTIONS_RE =
-  /\b(don't|can't|won't|isn't|aren't|didn't|doesn't|wouldn't|couldn't|shouldn't|i'm|you're|he's|she's|we're|they're|it's|i've|you've|that's|what's)\b/gi;
-
-function foldLatinAccents(text) {
-  return String(text || "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
-}
-
-export function scoreSpanishVsEnglish(text) {
-  const raw = String(text || "");
-  if (!raw) return { esScore: 0, enScore: 0 };
-
-  const esPunctMatches = raw.match(/[¿¡ñ]/gi) || [];
-  const esDiacriticMatches = raw.match(/[áéíóúü]/gi) || [];
-  const enContractions = raw.match(EN_CONTRACTIONS_RE) || [];
-
-  const folded = foldLatinAccents(raw);
-  const esWordMatches = folded.match(ES_WORDS_RE) || [];
-  const esSuffixMatches = folded.match(ES_SUFFIX_RE) || [];
-  const enWordMatches = folded.match(EN_WORDS_RE) || [];
-
-  const esScore =
-    esPunctMatches.length * 3 +
-    esDiacriticMatches.length * 2 +
-    esWordMatches.length * 1.5 +
-    esSuffixMatches.length * 1;
-  const enScore = enContractions.length * 2 + enWordMatches.length * 1.5;
-
-  return { esScore, enScore };
+function guessEnOrEs(text) {
+  const t = String(text || "");
+  if (/[¿¡ñáéíóúü]/i.test(t)) return "es";
+  const folded = t.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (ES_EMERGENCY_WORDS_RE.test(folded)) return "es";
+  return "en";
 }
 
 /**
- * Lightweight Unicode script & Spanish/English lexical detector.
+ * Lightweight script & EN/ES detector.
  * @param {string} text
- * @returns {"ja"|"ko"|"zh"|"ru"|"ar"|"th"|"hi"|"es"|"en"|"auto"}
+ * @returns {"zh"|"es"|"en"|"auto"}
  */
 export function detectClientLang(text) {
   if (!text) return "auto";
-  if (/[\u3040-\u30ff\u31f0-\u31ff]/.test(text)) return "ja";
-  if (/[\uac00-\ud7af\u1100-\u11ff]/.test(text)) return "ko";
   if (/[\u4e00-\u9fff]/.test(text)) return "zh";
-  if (/[\u0400-\u04FF]/.test(text)) return "ru";
-  if (/[\u0600-\u06FF]/.test(text)) return "ar";
-  if (/[\u0E00-\u0E7F]/.test(text)) return "th";
-  if (/[\u0900-\u097F]/.test(text)) return "hi";
-
-  const { esScore, enScore } = scoreSpanishVsEnglish(text);
-  if (esScore >= 2 && esScore >= enScore) return "es";
-  if (enScore >= 2 && enScore > esScore) return "en";
-  if (esScore > 0 && enScore === 0) return "es";
-  if (enScore > 0 && esScore === 0) return "en";
+  if (/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/.test(text)) {
+    return guessEnOrEs(text);
+  }
   return "auto";
 }
 
@@ -239,48 +199,12 @@ function normalizeSourceLang(sourceLang) {
   return s.split(/[-_]/)[0].toLowerCase();
 }
 
-function inferClipSourceLang(lines, explicitSourceLang) {
-  const norm = normalizeSourceLang(explicitSourceLang);
-  if (norm && norm !== "auto") return norm;
-
-  let totalEs = 0;
-  let totalEn = 0;
-  for (const line of lines || []) {
-    const { esScore, enScore } = scoreSpanishVsEnglish(line);
-    totalEs += esScore;
-    totalEn += enScore;
-  }
-
-  if (totalEs >= 2.5 && totalEs >= totalEn * 1.15) return "es";
-  if (totalEn >= 3 && totalEn > totalEs * 1.25) return "en";
-  return "auto";
-}
-
-function resolveLineSourceLang(trimmed, clipSl) {
-  if (clipSl && clipSl !== "auto" && clipSl !== "en") {
-    const { esScore, enScore } = scoreSpanishVsEnglish(trimmed);
-    if (enScore >= 3 && esScore === 0) return "en";
-  }
-  return clipSl || "auto";
-}
-
-function cleanTranslatedOutput(tr, targetLang) {
-  let out = String(tr || "").trim();
-  const base = String(targetLang || "zh-CN").split(/[-_]/)[0].toLowerCase();
-  if (base === "zh") {
-    out = out.replace(/[¿¡]/g, "").replace(/\s{2,}/g, " ").trim();
-  }
-  return out;
-}
-
-function shouldSkipTranslate(text, targetLang, sourceLang = "auto") {
+function shouldSkipTranslate(text, targetLang, normSl) {
   const trimmed = (text || "").trim();
   if (!trimmed) return true;
   if (/^[\d\s.,!?;:'"()\-–—~…♪♫¿¡]+$/.test(trimmed)) return true;
 
   const targetBase = String(targetLang || "zh-CN").split(/[-_]/)[0].toLowerCase();
-  const normSl = normalizeSourceLang(sourceLang);
-
   if (normSl && normSl !== "auto") {
     if (normSl === targetBase) {
       if (normSl === "zh" && targetLang === "zh-TW") return false;
@@ -289,17 +213,13 @@ function shouldSkipTranslate(text, targetLang, sourceLang = "auto") {
     return false;
   }
 
-  const detected = detectClientLang(trimmed);
-  if (detected === "zh" && targetLang === "zh-CN") return true;
-  if (detected === "ja" && targetBase === "ja") return true;
-  if (detected === "ko" && targetBase === "ko") return true;
-  if (detected === "ru" && targetBase === "ru") return true;
-  if (detected === "ar" && targetBase === "ar") return true;
-  if (detected === "th" && targetBase === "th") return true;
+  if (targetLang === "zh-CN" && /^[\u4e00-\u9fff\s\d.,!?;:'"()\-–—~…]+$/.test(trimmed)) {
+    return true;
+  }
   return false;
 }
 
-async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 4500) {
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 6000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -323,22 +243,34 @@ async function translateViaLocalProxy(text, targetLang, sourceLang) {
         tl: targetLang
       })
     },
-    3500
+    4500
   );
   if (!data || !data.ok || typeof data.translated !== "string") {
     throw new Error("Proxy unavailable");
   }
-  return cleanTranslatedOutput(data.translated, targetLang);
+  return data.translated.trim();
 }
 
-async function translateViaGtx(text, targetLang, sourceLang, timeoutMs = 4500) {
+async function translateViaGtx(text, targetLang, sourceLang) {
   const sl = sourceLang && sourceLang !== "auto" ? sourceLang : "auto";
   const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
     sl
   )}&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(text)}`;
-  const data = await fetchJsonWithTimeout(url, {}, timeoutMs);
-  if (!Array.isArray(data?.[0])) throw new Error("Invalid GTX payload");
-  return data[0].map((seg) => seg?.[0] || "").join("").trim();
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const data = await fetchJsonWithTimeout(url, {}, 6500);
+      if (!Array.isArray(data?.[0])) throw new Error("Invalid GTX payload");
+      return data[0].map((seg) => seg?.[0] || "").join("").trim();
+    } catch (err) {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error("GTX failed");
 }
 
 async function translateViaDictChromeEx(text, targetLang, sourceLang) {
@@ -346,13 +278,11 @@ async function translateViaDictChromeEx(text, targetLang, sourceLang) {
   const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(
     sl
   )}&tl=${encodeURIComponent(targetLang)}&q=${encodeURIComponent(text)}`;
-  const data = await fetchJsonWithTimeout(url, {}, 4000);
+  const data = await fetchJsonWithTimeout(url, {}, 5500);
   if (Array.isArray(data)) {
     const first = data[0];
-    if (typeof first === "string") return cleanTranslatedOutput(first, targetLang);
-    if (Array.isArray(first) && typeof first[0] === "string") {
-      return cleanTranslatedOutput(first[0], targetLang);
-    }
+    if (typeof first === "string") return first.trim();
+    if (Array.isArray(first) && typeof first[0] === "string") return first[0].trim();
   }
   throw new Error("Invalid clients5 payload");
 }
@@ -361,23 +291,15 @@ function mapToMyMemoryCode(code, isTarget = false) {
   if (!code || code === "auto") return "en";
   if (code === "zh" || code === "zh-cn") return "zh-CN";
   if (code === "zh-tw") return "zh-TW";
-  const validTargets = new Set([
-    "zh-CN", "zh-TW", "en", "es", "ja", "ko", "fr", "de", "pt", "ru", "ar", "th", "vi", "id",
-    "it", "ms", "tr", "hi"
-  ]);
-  if (validTargets.has(code)) return code;
+  const valid = new Set(["zh-CN", "zh-TW", "en", "es"]);
+  if (valid.has(code)) return code;
   const base = code.split(/[-_]/)[0].toLowerCase();
   if (base === "zh") return isTarget ? "zh-CN" : "zh-CN";
-  return validTargets.has(base) ? base : "en";
+  return valid.has(base) ? base : "en";
 }
 
 async function translateViaMyMemory(text, targetLang, sourceLang) {
-  const detected = detectClientLang(text);
-  let sl = sourceLang && sourceLang !== "auto" ? sourceLang : detected;
-  if (!sl || sl === "auto") {
-    const { esScore, enScore } = scoreSpanishVsEnglish(text);
-    sl = esScore >= enScore && esScore > 0 ? "es" : "en";
-  }
+  let sl = sourceLang && sourceLang !== "auto" ? sourceLang : guessEnOrEs(text);
   sl = mapToMyMemoryCode(sl, false);
   const tl = mapToMyMemoryCode(targetLang, true);
   if (sl === tl) return text;
@@ -385,65 +307,43 @@ async function translateViaMyMemory(text, targetLang, sourceLang) {
   const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
     text
   )}&langpair=${encodeURIComponent(`${sl}|${tl}`)}`;
-  const data = await fetchJsonWithTimeout(url, {}, 6000);
-  const primaryRaw = data?.responseData?.translatedText;
-  const primaryMatch = Number(data?.responseData?.match || 0);
-  const primaryCleaned = typeof primaryRaw === "string" ? cleanTranslatedOutput(primaryRaw, targetLang) : "";
-
-  if (primaryCleaned && !isSuspiciousTranslation(text, primaryCleaned, targetLang) && primaryMatch >= 0.85) {
-    return primaryCleaned;
-  }
-
-  if (Array.isArray(data?.matches)) {
-    const mtMatch = data.matches.find((m) => {
-      const creator = String(m?.["created-by"] || "").toUpperCase();
-      if (!creator.startsWith("MT")) return false;
-      const cand = cleanTranslatedOutput(m?.translation, targetLang);
-      return Boolean(cand) && !isSuspiciousTranslation(text, cand, targetLang);
-    });
-    if (mtMatch) {
-      return cleanTranslatedOutput(mtMatch.translation, targetLang);
-    }
-  }
-
-  if (!primaryCleaned) throw new Error("Invalid MyMemory payload");
-  return primaryCleaned;
+  const data = await fetchJsonWithTimeout(url, {}, 6500);
+  const translated = data?.responseData?.translatedText;
+  if (!translated || typeof translated !== "string") throw new Error("Invalid MyMemory payload");
+  return translated.trim();
 }
 
 const CHANNELS = [
   { key: "localProxy", label: "本地代理", fn: translateViaLocalProxy, maxFailures: 1 },
   { key: "googleGtx", label: "Google GTX", fn: translateViaGtx, maxFailures: 3 },
   { key: "googleDict", label: "Google Dict", fn: translateViaDictChromeEx, maxFailures: 3 },
-  { key: "myMemory", label: "MyMemory", fn: translateViaMyMemory, maxFailures: 4 }
+  {
+    key: "myMemory",
+    label: "MyMemory备用(建议开代理走Google)",
+    fn: translateViaMyMemory,
+    maxFailures: 4
+  }
 ];
 
-function makeCacheKey(effectiveSl, targetLang, trimmed) {
-  return `${effectiveSl || "auto"}::${targetLang}::${trimmed}`;
-}
-
-async function translateSingle(text, targetLang, clipSl) {
-  const trimmed = (text || "").trim();
-  const effectiveSl = resolveLineSourceLang(trimmed, clipSl);
-
-  if (shouldSkipTranslate(trimmed, targetLang, effectiveSl)) {
-    return { text: trimmed, ok: true, channel: "skip" };
+async function translateSingle(rawText, targetLang, normSl) {
+  const normText = normalizeSourceForTranslate(rawText);
+  if (shouldSkipTranslate(normText, targetLang, normSl)) {
+    return { text: normText, ok: true, channel: "skip" };
   }
 
   const cache = loadCache();
-  const key = makeCacheKey(effectiveSl, targetLang, trimmed);
+  const key = `${normSl}::${targetLang}::${normText}`;
   if (cache[key]) {
     return { text: cache[key], ok: true, channel: "本地缓存" };
   }
-
-  let suspectCandidate = "";
 
   for (const ch of CHANNELS) {
     if (!isChannelAvailable(ch.key)) continue;
     const health = channelHealth[ch.key];
 
-    let rawOut = "";
+    let out = "";
     try {
-      rawOut = await ch.fn(trimmed, targetLang, effectiveSl);
+      out = await ch.fn(normText, targetLang, normSl);
       health.failures = 0;
       health.cooldownUntil = 0;
     } catch {
@@ -455,63 +355,33 @@ async function translateSingle(text, targetLang, clipSl) {
       continue;
     }
 
-    const cleaned = cleanTranslatedOutput(rawOut, targetLang);
-    if (cleaned && !isSuspiciousTranslation(trimmed, cleaned, targetLang)) {
+    const cleaned = String(out || "").trim();
+    if (cleaned && !isSuspiciousTranslation(normText, cleaned, targetLang)) {
       if (ch.key !== "myMemory") {
         cache[key] = cleaned;
       }
       return { text: cleaned, ok: true, channel: ch.label };
     }
-    if (cleaned && !suspectCandidate) {
-      suspectCandidate = cleaned;
-    }
   }
 
-  // Fallback 1: if explicit source language failed quality check, try Google GTX auto-detect
-  if (effectiveSl !== "auto" && isChannelAvailable("googleGtx")) {
+  if (normSl !== "auto" && isChannelAvailable("googleGtx")) {
     try {
-      const autoOut = cleanTranslatedOutput(await translateViaGtx(trimmed, targetLang, "auto"), targetLang);
-      if (autoOut && !isSuspiciousTranslation(trimmed, autoOut, targetLang)) {
-        cache[key] = autoOut;
-        return { text: autoOut, ok: true, channel: "Google GTX (自动纠偏)" };
+      const autoOut = await translateViaGtx(normText, targetLang, "auto");
+      const cleanedAuto = String(autoOut || "").trim();
+      if (cleanedAuto && !isSuspiciousTranslation(normText, cleanedAuto, targetLang)) {
+        cache[key] = cleanedAuto;
+        return { text: cleanedAuto, ok: true, channel: "Google GTX (自动)" };
       }
-      if (autoOut && !suspectCandidate) suspectCandidate = autoOut;
     } catch {
-      // Ignore fallback error
+      // Ignore single fallback error
     }
   }
 
-  // Fallback 2: repair leaked English / mixed Latin candidate targeting Chinese
-  const targetBase = String(targetLang || "zh-CN").split(/[-_]/)[0].toLowerCase();
-  if (
-    targetBase === "zh" &&
-    suspectCandidate &&
-    suspectCandidate.toLowerCase() !== trimmed.toLowerCase() &&
-    /[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/.test(suspectCandidate) &&
-    isChannelAvailable("googleGtx")
-  ) {
-    for (const repairSl of ["en", "auto"]) {
-      try {
-        const repaired = cleanTranslatedOutput(
-          await translateViaGtx(suspectCandidate, targetLang, repairSl),
-          targetLang
-        );
-        if (repaired && !isSuspiciousTranslation(trimmed, repaired, targetLang)) {
-          cache[key] = repaired;
-          return { text: repaired, ok: true, channel: "Google GTX (英译中修复)" };
-        }
-      } catch {
-        // Ignore repair error
-      }
-    }
-  }
-
-  return { text: trimmed, ok: false, channel: "" };
+  return { text: normText, ok: false, channel: "" };
 }
 
 /**
- * Translate an array of cue texts 1-to-1 with clip-level language voting,
- * bounded concurrency, auto-recovering channel cooldowns, and strict validation.
+ * Clean 1-to-1 cue translator tailored for English & Spanish short dramas.
  *
  * @param {string[]} lines
  * @param {string} targetLang
@@ -526,15 +396,13 @@ export async function translateLines(lines, targetLang, onProgress, sourceLang =
   if (total === 0) return results;
 
   const normSl = normalizeSourceLang(sourceLang);
-  const clipSl = inferClipSourceLang(lines, normSl);
-
   let cursor = 0;
   let completed = 0;
 
   async function worker() {
     while (cursor < total) {
       const idx = cursor++;
-      const res = await translateSingle(lines[idx], targetLang, clipSl);
+      const res = await translateSingle(lines[idx], targetLang, normSl);
       results[idx] = res.text;
       if (res.ok) {
         lastTranslateStats.translated++;

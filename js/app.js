@@ -665,7 +665,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=13", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=14", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -839,7 +839,6 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
     const mirror = el.chkMirror.checked;
 
     let rawCues = [];
-    let workerDetectedLang = "";
 
     if (retranslateOnly && Array.isArray(clip.cues) && clip.cues.length > 0) {
       rawCues = clip.cues.map((c) => ({ start: c.start, end: c.end, text: c.orig }));
@@ -875,18 +874,11 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
           mirror,
           audio: samples,
           language: sourceLang,
-          hintLanguage: sourceLang === "auto" ? ep.detectedLang || "" : "",
           durationSec
         },
         [samples.buffer]
       );
       rawCues = Array.isArray(res?.cues) ? res.cues : [];
-      if (sourceLang === "auto" && res?.detectedLanguage) {
-        workerDetectedLang = res.detectedLanguage;
-        if (res.detectedLanguage === "es" || !ep.detectedLang) {
-          ep.detectedLang = res.detectedLanguage;
-        }
-      }
     }
 
     if (rawCues.length === 0) {
@@ -895,7 +887,6 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
       return;
     }
 
-    const transSourceLang = sourceLang === "auto" && workerDetectedLang ? workerDetectedLang : sourceLang;
     const origLines = rawCues.map((c) => c.text);
     const translated = await translateLines(
       origLines,
@@ -905,7 +896,7 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
           el.transProgress.textContent = `翻译中 (${done}/${total}) · ${clip.name}`;
         }
       },
-      transSourceLang
+      sourceLang
     );
 
     const stats = getLastTranslateStats();
@@ -962,7 +953,6 @@ async function startEpisodePipeline(ep, { retranslateOnly = false, forceReset = 
 
   if (forceReset) {
     resetChannelHealth();
-    if (!retranslateOnly) ep.detectedLang = "";
     for (const c of ep.clips) {
       if (!retranslateOnly) c.cues = [];
       c.status = "idle";
@@ -1030,9 +1020,6 @@ async function retranslateSingleClip(ep, clip) {
   const targetLang = el.selTargetLang.value || "zh-CN";
   clearCachedLines((clip.cues || []).map((c) => c.orig), targetLang);
   resetChannelHealth();
-  if ((el.selLang.value || "auto") === "auto") {
-    ep.detectedLang = "";
-  }
 
   clip.cues = [];
   clip.status = "idle";
