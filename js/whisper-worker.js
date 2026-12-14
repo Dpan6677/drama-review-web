@@ -36,7 +36,7 @@ const WHISPER_LANG_MAP = {
 };
 
 const ES_SIGNAL_RE =
-  /\b(que|de|la|el|los|las|un|una|por|para|con|como|pero|no|te|me|se|lo|le|es|son|estoy|estas|esta|eres|soy|tengo|tienes|tiene|quiero|quieres|quiere|puedo|puedes|puede|vamos|vete|dime|mira|espera|deja|dejame|callate|basta|perdon|gracias|hola|adios|siento|amo|senor|senora|amor|vida|casa|dinero|verdad|mentira|culpa|favor|claro|listo|dale|porque|cuando|donde|quien|todo|nada|siempre|nunca|aqui|ahora|muy|mas|bien|mal|mi|tu|su)\b/i;
+  /\b(que|porque|pero|para|con|como|por|los|las|una|esto|esta|ese|esa|eso|donde|cuando|quien|todo|toda|todos|todas|nada|siempre|nunca|ahora|muy|usted|nosotros|ellos|ellas|estoy|estas|estan|tengo|tienes|tiene|quiero|quieres|quiere|puedo|puedes|puede|vamos|vete|dime|mira|espera|deja|dejame|callate|basta|perdon|gracias|hola|adios|siento|senor|senora|verdad|mentira|culpa|claro|listo|largate|imposible|tranquilo|tranquila|sabes|entiendo|necesito|importa|pasa|hacer|decir|soy|eres|somos|voy|vas)\b/i;
 const EN_SIGNAL_RE =
   /\b(the|and|you|your|that|this|with|have|will|would|could|should|what|when|where|why|who|how|are|was|were|don't|can't|won't|isn't|aren't|didn't|i'm|you're|he's|she's|we're|they're|it's|please|sorry|thank|thanks|hello|hey|stop|wait|leave|because|really|never|always|nothing|everything)\b/i;
 
@@ -49,21 +49,27 @@ function foldLatinAccents(text) {
 function classifyCuesLanguage(cues) {
   let esCues = 0;
   let enCues = 0;
+  let esStrongMarks = 0;
   for (const c of cues || []) {
     const raw = String(c?.text || "").trim();
     if (!raw) continue;
     const folded = foldLatinAccents(raw);
-    const hasEsMark = /[¿¡ñáéíóúü]/i.test(raw);
+    const esDiacriticHits = (raw.match(/[¿¡ñáéíóúü]/gi) || []).length;
+    const hasEsMark = esDiacriticHits > 0;
     const esWordHits = (folded.match(new RegExp(ES_SIGNAL_RE.source, "gi")) || []).length;
     const enWordHits = (raw.match(new RegExp(EN_SIGNAL_RE.source, "gi")) || []).length;
+    const hasEnContraction =
+      /\b(don't|can't|won't|isn't|aren't|didn't|i'm|you're|he's|she's|we're|they're|it's)\b/i.test(raw);
 
-    if (hasEsMark || (esWordHits >= 1 && esWordHits >= enWordHits)) {
+    esStrongMarks += esDiacriticHits + esWordHits;
+
+    if (hasEsMark || (esWordHits >= 2 && esWordHits > enWordHits)) {
       esCues++;
-    } else if (enWordHits >= 1 && esWordHits === 0) {
+    } else if (!hasEsMark && ((enWordHits >= 2 && esWordHits === 0) || (hasEnContraction && esWordHits === 0))) {
       enCues++;
     }
   }
-  return { esCues, enCues };
+  return { esCues, enCues, esStrongMarks };
 }
 
 async function detectWebGpu() {
@@ -318,9 +324,7 @@ async function runTranscribe({ model, mirror, audio, language, hintLanguage, dur
     chunk_length_s: 30,
     stride_length_s: 5,
     return_timestamps: true,
-    condition_on_previous_text: false,
-    no_repeat_ngram_size: 3,
-    repetition_penalty: 1.06
+    condition_on_previous_text: false
   };
   const normLang = normalizeLanguage(language);
   if (normLang) options.language = normLang;
@@ -361,9 +365,12 @@ async function runTranscribe({ model, mirror, audio, language, hintLanguage, dur
   } else if (normLang === "english") {
     detectedLanguage = "en";
   } else if (!normLang && cues.length > 0) {
-    const { esCues, enCues } = classifyCuesLanguage(cues);
+    const { esCues, enCues, esStrongMarks } = classifyCuesLanguage(cues);
+    const joinedText = cues.map((c) => c.text).join(" ");
+    const hasNonLatinScript = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(joinedText);
     const shouldRetrySpanish =
-      (esCues >= 1 && enCues >= 1) || (hintLanguage === "es" && enCues >= 1 && esCues === 0);
+      (esCues >= 1 && enCues >= 1 && esStrongMarks >= 2) ||
+      (hintLanguage === "es" && enCues >= 1 && esCues === 0 && !hasNonLatinScript);
 
     if (shouldRetrySpanish) {
       try {
@@ -374,7 +381,12 @@ async function runTranscribe({ model, mirror, audio, language, hintLanguage, dur
         });
         const esOut = await transcriber(audio, { ...options, language: "spanish" });
         const esRetryCues = normalizeChunks(esOut, durationSec || 0);
-        if (esRetryCues.length > 0 && !isGarbledOutput(esRetryCues, durationSec || 0, esOut?.text)) {
+        const retryStats = classifyCuesLanguage(esRetryCues);
+        if (
+          esRetryCues.length > 0 &&
+          !isGarbledOutput(esRetryCues, durationSec || 0, esOut?.text) &&
+          retryStats.esCues > esCues
+        ) {
           cues = esRetryCues;
           detectedLanguage = "es";
         }
@@ -384,7 +396,7 @@ async function runTranscribe({ model, mirror, audio, language, hintLanguage, dur
     }
 
     if (!detectedLanguage) {
-      if (esCues >= 1 && esCues >= enCues) {
+      if (esCues >= 2 && esCues >= enCues * 2) {
         detectedLanguage = "es";
       } else if (enCues >= 1 && esCues === 0) {
         detectedLanguage = "en";

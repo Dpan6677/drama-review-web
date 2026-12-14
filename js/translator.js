@@ -1,8 +1,7 @@
-const CACHE_KEY = "drama_pure_trans_cache_v2";
-const CONCURRENCY = 4;
+const CACHE_KEY = "drama_pure_trans_cache_v3";
+const CONCURRENCY = 3;
 const MAX_CACHE_ENTRIES = 3000;
-const BATCH_MAX_LINES = 6;
-const BATCH_MAX_CHARS = 800;
+const CHANNEL_COOLDOWN_MS = 20000;
 
 let memCache = null;
 
@@ -14,10 +13,10 @@ function isStaticCloudHost() {
 }
 
 const channelHealth = {
-  localProxy: { failures: 0, disabled: isStaticCloudHost() },
-  googleGtx: { failures: 0, disabled: false },
-  googleDict: { failures: 0, disabled: false },
-  myMemory: { failures: 0, disabled: false }
+  localProxy: { failures: 0, cooldownUntil: 0, disabled: isStaticCloudHost() },
+  googleGtx: { failures: 0, cooldownUntil: 0, disabled: false },
+  googleDict: { failures: 0, cooldownUntil: 0, disabled: false },
+  myMemory: { failures: 0, cooldownUntil: 0, disabled: false }
 };
 
 let lastTranslateStats = {
@@ -28,10 +27,17 @@ let lastTranslateStats = {
 };
 
 export function resetChannelHealth() {
-  channelHealth.localProxy = { failures: 0, disabled: isStaticCloudHost() };
-  channelHealth.googleGtx = { failures: 0, disabled: false };
-  channelHealth.googleDict = { failures: 0, disabled: false };
-  channelHealth.myMemory = { failures: 0, disabled: false };
+  channelHealth.localProxy = { failures: 0, cooldownUntil: 0, disabled: isStaticCloudHost() };
+  channelHealth.googleGtx = { failures: 0, cooldownUntil: 0, disabled: false };
+  channelHealth.googleDict = { failures: 0, cooldownUntil: 0, disabled: false };
+  channelHealth.myMemory = { failures: 0, cooldownUntil: 0, disabled: false };
+}
+
+function isChannelAvailable(key) {
+  const h = channelHealth[key];
+  if (!h || h.disabled) return false;
+  if (h.cooldownUntil && Date.now() < h.cooldownUntil) return false;
+  return true;
 }
 
 export function getLastTranslateStats() {
@@ -52,6 +58,7 @@ export function isSuspiciousTranslation(orig, tr, targetLang) {
   const t = String(tr || "").trim();
   if (!t) return true;
   if (/\uFFFD|<html|<body/i.test(t)) return true;
+  if (/[ÃÂâ€è¯ç¨]{3,}/.test(t)) return true;
   if (/MYMEMORY WARNING|QUERY LENGTH LIMIT/i.test(t)) return true;
 
   const base = String(targetLang || "zh-CN").split(/[-_]/)[0].toLowerCase();
@@ -166,11 +173,11 @@ export function clearCachedLines(lines, targetLang) {
 }
 
 const ES_WORDS_RE =
-  /\b(que|de|la|el|los|las|un|una|por|para|con|como|pero|sin|sobre|entre|desde|hasta|porque|cuando|donde|quien|cual|todo|toda|todos|todas|nada|nadie|algo|alguien|siempre|nunca|aqui|alli|ahora|hoy|ayer|manana|muy|mas|menos|bien|mal|mucho|mucha|poco|yo|tu|usted|ella|nosotros|ellos|ellas|te|se|nos|le|les|lo|mi|mis|tus|su|sus|esto|esta|ese|esa|eso|es|son|era|fue|soy|eres|somos|estoy|estas|estan|tengo|tienes|tiene|tenemos|quiero|quieres|quiere|puedo|puedes|puede|voy|vas|va|vamos|van|ven|vete|dime|mira|escucha|espera|deja|dejame|sueltame|callate|basta|perdon|disculpa|gracias|hola|adios|siento|amo|senor|senora|senorita|jefe|papa|mama|hijo|hija|hermano|hermana|esposo|esposa|amor|vida|casa|dinero|verdad|mentira|culpa|favor|claro|listo|dale|oye|calma|cuidado|idiota|maldito|maldita|bastardo|largate|imposible|tranquilo|tranquila|seguro|segura|crees|sabes|entiendo|necesito|importa|pasa|paso|hizo|hacer|decir|saber|poder|querer|tener|volver|salir|entrar)\b/gi;
+  /\b(que|de|la|el|los|las|un|una|por|para|con|como|pero|sobre|entre|desde|hasta|porque|cuando|donde|quien|cual|todo|toda|todos|todas|nada|nadie|algo|alguien|siempre|nunca|aqui|alli|ahora|hoy|ayer|manana|muy|mas|menos|bien|mal|mucho|mucha|poco|yo|tu|usted|ella|nosotros|ellos|ellas|te|se|nos|le|les|lo|mis|tus|su|sus|esto|esta|ese|esa|eso|es|fue|soy|eres|somos|estoy|estas|estan|tengo|tienes|tiene|tenemos|quiero|quieres|quiere|puedo|puedes|puede|voy|vas|va|vamos|van|ven|vete|dime|mira|escucha|espera|deja|dejame|sueltame|callate|basta|perdon|disculpa|gracias|hola|adios|siento|amo|senor|senora|senorita|jefe|papa|mama|hijo|hija|hermano|hermana|esposo|esposa|amor|vida|casa|dinero|verdad|mentira|culpa|claro|listo|dale|oye|calma|cuidado|idiota|maldito|maldita|bastardo|largate|imposible|tranquilo|tranquila|seguro|segura|crees|sabes|entiendo|necesito|importa|pasa|paso|hizo|hacer|decir|saber|poder|querer|tener|volver|salir|entrar)\b/gi;
 const ES_SUFFIX_RE = /\b[a-z]+(cion|sion|miento|ando|iendo|aste|iste|aron|ieron)\b/gi;
 
 const EN_WORDS_RE =
-  /\b(the|and|you|your|yours|that|this|these|those|with|from|have|has|had|will|would|could|should|can|cant|dont|doesnt|didnt|wont|isnt|arent|wasnt|werent|what|when|where|why|who|how|are|is|was|were|been|being|not|but|for|out|about|into|over|after|before|just|like|know|think|want|need|come|go|get|got|make|take|give|tell|say|said|please|sorry|thank|thanks|hello|hey|stop|wait|leave|love|money|truth|lie|boss|sir|madam|husband|wife|baby|honey|darling|really|never|always|nothing|everything|someone|anyone|because|right|wrong|here|there|now|today|tomorrow|my|our|their|his|her|she|he|they|them|him|we|us|its|im|youre|hes|shes|theyre|ive|youve)\b/gi;
+  /\b(the|and|you|your|yours|that|this|these|those|with|from|do|does|did|done|doing|alone|have|has|had|will|would|could|should|can|cant|dont|doesnt|didnt|wont|isnt|arent|wasnt|werent|what|when|where|why|who|how|are|is|was|were|been|being|not|but|for|out|about|into|over|after|before|just|like|know|think|want|need|come|go|get|got|make|take|give|tell|say|said|please|sorry|thank|thanks|hello|hey|stop|wait|leave|love|money|truth|lie|boss|sir|madam|husband|wife|baby|honey|darling|really|never|always|nothing|everything|someone|anyone|because|right|wrong|here|there|now|today|tomorrow|my|our|their|his|her|she|he|they|them|him|we|us|its|im|youre|hes|shes|theyre|ive|youve)\b/gi;
 const EN_CONTRACTIONS_RE =
   /\b(don't|can't|won't|isn't|aren't|didn't|doesn't|wouldn't|couldn't|shouldn't|i'm|you're|he's|she's|we're|they're|it's|i've|you've|that's|what's)\b/gi;
 
@@ -334,16 +341,6 @@ async function translateViaGtx(text, targetLang, sourceLang, timeoutMs = 4500) {
   return data[0].map((seg) => seg?.[0] || "").join("").trim();
 }
 
-async function translateViaGtxBatch(texts, targetLang, sourceLang) {
-  const payload = texts.map((t) => String(t || "").replace(/\r?\n/g, " ").trim()).join("\n");
-  const raw = await translateViaGtx(payload, targetLang, sourceLang, 5500);
-  const parts = raw.split(/\r?\n/);
-  if (parts.length !== texts.length) {
-    throw new Error("Batch line count mismatch");
-  }
-  return parts.map((p) => cleanTranslatedOutput(p, targetLang));
-}
-
 async function translateViaDictChromeEx(text, targetLang, sourceLang) {
   const sl = sourceLang && sourceLang !== "auto" ? sourceLang : "auto";
   const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(
@@ -389,15 +386,34 @@ async function translateViaMyMemory(text, targetLang, sourceLang) {
     text
   )}&langpair=${encodeURIComponent(`${sl}|${tl}`)}`;
   const data = await fetchJsonWithTimeout(url, {}, 6000);
-  const translated = data?.responseData?.translatedText;
-  if (!translated || typeof translated !== "string") throw new Error("Invalid MyMemory payload");
-  return cleanTranslatedOutput(translated, targetLang);
+  const primaryRaw = data?.responseData?.translatedText;
+  const primaryMatch = Number(data?.responseData?.match || 0);
+  const primaryCleaned = typeof primaryRaw === "string" ? cleanTranslatedOutput(primaryRaw, targetLang) : "";
+
+  if (primaryCleaned && !isSuspiciousTranslation(text, primaryCleaned, targetLang) && primaryMatch >= 0.85) {
+    return primaryCleaned;
+  }
+
+  if (Array.isArray(data?.matches)) {
+    const mtMatch = data.matches.find((m) => {
+      const creator = String(m?.["created-by"] || "").toUpperCase();
+      if (!creator.startsWith("MT")) return false;
+      const cand = cleanTranslatedOutput(m?.translation, targetLang);
+      return Boolean(cand) && !isSuspiciousTranslation(text, cand, targetLang);
+    });
+    if (mtMatch) {
+      return cleanTranslatedOutput(mtMatch.translation, targetLang);
+    }
+  }
+
+  if (!primaryCleaned) throw new Error("Invalid MyMemory payload");
+  return primaryCleaned;
 }
 
 const CHANNELS = [
   { key: "localProxy", label: "本地代理", fn: translateViaLocalProxy, maxFailures: 1 },
-  { key: "googleGtx", label: "Google GTX", fn: translateViaGtx, maxFailures: 2 },
-  { key: "googleDict", label: "Google Dict", fn: translateViaDictChromeEx, maxFailures: 2 },
+  { key: "googleGtx", label: "Google GTX", fn: translateViaGtx, maxFailures: 3 },
+  { key: "googleDict", label: "Google Dict", fn: translateViaDictChromeEx, maxFailures: 3 },
   { key: "myMemory", label: "MyMemory", fn: translateViaMyMemory, maxFailures: 4 }
 ];
 
@@ -422,24 +438,28 @@ async function translateSingle(text, targetLang, clipSl) {
   let suspectCandidate = "";
 
   for (const ch of CHANNELS) {
+    if (!isChannelAvailable(ch.key)) continue;
     const health = channelHealth[ch.key];
-    if (health.disabled) continue;
 
     let rawOut = "";
     try {
       rawOut = await ch.fn(trimmed, targetLang, effectiveSl);
       health.failures = 0;
+      health.cooldownUntil = 0;
     } catch {
       health.failures++;
       if (health.failures >= ch.maxFailures) {
-        health.disabled = true;
+        health.failures = 0;
+        health.cooldownUntil = Date.now() + CHANNEL_COOLDOWN_MS;
       }
       continue;
     }
 
     const cleaned = cleanTranslatedOutput(rawOut, targetLang);
     if (cleaned && !isSuspiciousTranslation(trimmed, cleaned, targetLang)) {
-      cache[key] = cleaned;
+      if (ch.key !== "myMemory") {
+        cache[key] = cleaned;
+      }
       return { text: cleaned, ok: true, channel: ch.label };
     }
     if (cleaned && !suspectCandidate) {
@@ -448,7 +468,7 @@ async function translateSingle(text, targetLang, clipSl) {
   }
 
   // Fallback 1: if explicit source language failed quality check, try Google GTX auto-detect
-  if (effectiveSl !== "auto" && !channelHealth.googleGtx.disabled) {
+  if (effectiveSl !== "auto" && isChannelAvailable("googleGtx")) {
     try {
       const autoOut = cleanTranslatedOutput(await translateViaGtx(trimmed, targetLang, "auto"), targetLang);
       if (autoOut && !isSuspiciousTranslation(trimmed, autoOut, targetLang)) {
@@ -468,7 +488,7 @@ async function translateSingle(text, targetLang, clipSl) {
     suspectCandidate &&
     suspectCandidate.toLowerCase() !== trimmed.toLowerCase() &&
     /[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/.test(suspectCandidate) &&
-    !channelHealth.googleGtx.disabled
+    isChannelAvailable("googleGtx")
   ) {
     for (const repairSl of ["en", "auto"]) {
       try {
@@ -490,8 +510,8 @@ async function translateSingle(text, targetLang, clipSl) {
 }
 
 /**
- * Translate an array of cue texts with clip-level language voting, contextual GTX batching,
- * bounded concurrency fallback, and strict anti-English-leak validation.
+ * Translate an array of cue texts 1-to-1 with clip-level language voting,
+ * bounded concurrency, auto-recovering channel cooldowns, and strict validation.
  *
  * @param {string[]} lines
  * @param {string} targetLang
@@ -507,126 +527,34 @@ export async function translateLines(lines, targetLang, onProgress, sourceLang =
 
   const normSl = normalizeSourceLang(sourceLang);
   const clipSl = inferClipSourceLang(lines, normSl);
-  const cache = loadCache();
 
+  let cursor = 0;
   let completed = 0;
-  const pendingItems = [];
 
-  for (let idx = 0; idx < total; idx++) {
-    const trimmed = String(lines[idx] || "").trim();
-    const effectiveSl = resolveLineSourceLang(trimmed, clipSl);
-
-    if (shouldSkipTranslate(trimmed, targetLang, effectiveSl)) {
-      results[idx] = trimmed;
-      lastTranslateStats.translated++;
+  async function worker() {
+    while (cursor < total) {
+      const idx = cursor++;
+      const res = await translateSingle(lines[idx], targetLang, clipSl);
+      results[idx] = res.text;
+      if (res.ok) {
+        lastTranslateStats.translated++;
+        if (res.channel && res.channel !== "skip") {
+          lastTranslateStats.activeChannel = res.channel;
+        }
+      } else {
+        lastTranslateStats.failed++;
+      }
       completed++;
       if (onProgress) onProgress(completed, total);
-      continue;
     }
-
-    const key = makeCacheKey(effectiveSl, targetLang, trimmed);
-    if (cache[key]) {
-      results[idx] = cache[key];
-      lastTranslateStats.translated++;
-      if (!lastTranslateStats.activeChannel) lastTranslateStats.activeChannel = "本地缓存";
-      completed++;
-      if (onProgress) onProgress(completed, total);
-      continue;
-    }
-
-    pendingItems.push({ idx, trimmed, effectiveSl, key });
   }
 
-  if (pendingItems.length === 0) return results;
-
-  // Step 1: Try contextual multi-line Google GTX batching for pending chunks
-  const singleFallbackQueue = [];
-  if (!channelHealth.googleGtx.disabled && pendingItems.length >= 2) {
-    let i = 0;
-    while (i < pendingItems.length) {
-      if (channelHealth.googleGtx.disabled) {
-        while (i < pendingItems.length) singleFallbackQueue.push(pendingItems[i++]);
-        break;
-      }
-
-      const batchSl = pendingItems[i].effectiveSl;
-      const batch = [];
-      let charLen = 0;
-      while (i < pendingItems.length && batch.length < BATCH_MAX_LINES) {
-        const item = pendingItems[i];
-        if (item.effectiveSl !== batchSl) break;
-        const addLen = item.trimmed.length + (batch.length > 0 ? 1 : 0);
-        if (batch.length > 0 && charLen + addLen > BATCH_MAX_CHARS) break;
-        batch.push(item);
-        charLen += addLen;
-        i++;
-      }
-
-      if (batch.length < 2) {
-        singleFallbackQueue.push(...batch);
-        continue;
-      }
-
-      try {
-        const translatedBatch = await translateViaGtxBatch(
-          batch.map((b) => b.trimmed),
-          targetLang,
-          batchSl
-        );
-        channelHealth.googleGtx.failures = 0;
-
-        for (let j = 0; j < batch.length; j++) {
-          const item = batch[j];
-          const tr = translatedBatch[j];
-          if (tr && !isSuspiciousTranslation(item.trimmed, tr, targetLang)) {
-            results[item.idx] = tr;
-            cache[item.key] = tr;
-            lastTranslateStats.translated++;
-            lastTranslateStats.activeChannel = "Google GTX";
-            completed++;
-            if (onProgress) onProgress(completed, total);
-          } else {
-            singleFallbackQueue.push(item);
-          }
-        }
-      } catch {
-        // Network/HTTP/delimiter mismatch on batch: do not penalize channel unless single calls fail too
-        singleFallbackQueue.push(...batch);
-      }
-    }
-  } else {
-    singleFallbackQueue.push(...pendingItems);
+  const workers = [];
+  const count = Math.min(CONCURRENCY, total);
+  for (let i = 0; i < count; i++) {
+    workers.push(worker());
   }
-
-  // Step 2: Process remaining or suspicious lines through single-line multi-channel + repair pipeline
-  if (singleFallbackQueue.length > 0) {
-    let cursor = 0;
-    async function worker() {
-      while (cursor < singleFallbackQueue.length) {
-        const item = singleFallbackQueue[cursor++];
-        const res = await translateSingle(item.trimmed, targetLang, clipSl);
-        results[item.idx] = res.text;
-        if (res.ok) {
-          lastTranslateStats.translated++;
-          if (res.channel && res.channel !== "skip") {
-            lastTranslateStats.activeChannel = res.channel;
-          }
-        } else {
-          lastTranslateStats.failed++;
-        }
-        completed++;
-        if (onProgress) onProgress(completed, total);
-      }
-    }
-
-    const workers = [];
-    const count = Math.min(CONCURRENCY, singleFallbackQueue.length);
-    for (let i = 0; i < count; i++) {
-      workers.push(worker());
-    }
-    await Promise.all(workers);
-  }
-
+  await Promise.all(workers);
   saveCache();
   return results;
 }
