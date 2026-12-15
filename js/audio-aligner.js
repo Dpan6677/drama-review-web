@@ -235,26 +235,151 @@ function getOnsetScanStart(smooth, fStart, fEnd, onsetThresh) {
   return fStart;
 }
 
-function ensureMonotonicCues(cues) {
+function ensureMonotonicCues(cues, durationSec = 0) {
   if (!Array.isArray(cues) || cues.length === 0) return [];
-  const out = cues.map((c) => ({ ...c }));
-  out[0].start = Math.max(0, Number(out[0].start) || 0);
-  for (let i = 1; i < out.length; i++) {
-    if (out[i].start < out[i - 1].end) {
-      out[i - 1].end = Math.max(out[i - 1].start + 0.3, out[i].start);
-      if (out[i].start < out[i - 1].end) {
-        out[i].start = out[i - 1].end;
-      }
-      if (out[i].end < out[i].start + 0.3) {
-        out[i].end = out[i].start + 0.3;
+  const hasDur = typeof durationSec === "number" && Number.isFinite(durationSec) && durationSec > 0;
+  const maxStart = hasDur ? Math.max(0, durationSec - 0.05) : Infinity;
+
+  const out = [];
+  for (const raw of cues) {
+    let start = Math.max(0, Number(raw.start) || 0);
+    if (hasDur && start >= maxStart) continue;
+    let end = Math.max(start + 0.15, Number(raw.end) || start + 0.3);
+    if (hasDur) end = Math.min(durationSec, end);
+    if (end <= start) end = hasDur ? Math.min(durationSec, start + 0.15) : start + 0.3;
+
+    if (out.length > 0) {
+      const prev = out[out.length - 1];
+      if (start < prev.end) {
+        prev.end = Math.max(prev.start + 0.25, start);
+        if (hasDur) prev.end = Math.min(durationSec, prev.end);
+        if (start < prev.end) {
+          start = prev.end;
+        }
+        if (hasDur && start >= Math.max(0, durationSec - 0.12)) {
+          continue;
+        }
+        if (end < start + 0.2) {
+          end = hasDur ? Math.min(durationSec, start + 0.3) : start + 0.3;
+        }
       }
     }
-  }
-  for (let i = 0; i < out.length; i++) {
-    out[i].start = Number(out[i].start.toFixed(3));
-    out[i].end = Number(Math.max(out[i].start + 0.3, out[i].end).toFixed(3));
+
+    if (end <= start) continue;
+    out.push({
+      ...raw,
+      start: Number(start.toFixed(3)),
+      end: Number(end.toFixed(3))
+    });
   }
   return out;
+}
+
+function cueNormKey(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/^[-–—•\s]+/, "")
+    .replace(/[.,!?¡¿。！？…:;'"«»()\[\]]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function collapseIntraCueRepeats(text) {
+  let out = String(text || "").trim();
+  if (!out) return "";
+  // Collapse any short 1-5 token phrase repeated >= 4 consecutive times inside one cue
+  const phraseLoopRe = /((?:[-–—]\s*)?[A-Za-zÀ-ÖØ-öø-ÿ0-9¡¿\u4e00-\u9fff']+(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ0-9¡¿\u4e00-\u9fff']+){0,4}[.,!?¡¿。！？…]*)(?:\s+\1){3,}/gi;
+  out = out.replace(phraseLoopRe, "$1");
+  return out.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Collapse Whisper hallucination repetition loops (consecutive identical streaks,
+ * period-2 A/B loops, and intra-cue phrase loops) and enforce strict clip duration bounds.
+ *
+ * @param {Array<{start: number, end: number, text: string}>} cues
+ * @param {number} [durationSec=0]
+ * @returns {Array<{start: number, end: number, text: string}>}
+ */
+export function sanitizeRepetitiveCues(cues, durationSec = 0) {
+  if (!Array.isArray(cues) || cues.length === 0) return [];
+  const hasDur = typeof durationSec === "number" && Number.isFinite(durationSec) && durationSec > 0;
+
+  // Pass 1: clean intra-cue loops & drop out-of-bounds cues
+  const cleaned = [];
+  for (const c of cues) {
+    const start = Math.max(0, Number(c.start) || 0);
+    if (hasDur && start >= durationSec - 0.05) continue;
+    const text = collapseIntraCueRepeats(c.text);
+    if (!text) continue;
+    let end = Math.max(start + 0.15, Number(c.end) || start + 0.3);
+    if (hasDur) end = Math.min(durationSec, end);
+    cleaned.push({ ...c, start, end, text });
+  }
+  if (cleaned.length === 0) return [];
+
+  // Pass 2: collapse consecutive identical streaks
+  const deduped = [];
+  let i = 0;
+  while (i < cleaned.length) {
+    const key = cueNormKey(cleaned[i].text);
+    if (!key) {
+      deduped.push(cleaned[i]);
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < cleaned.length && cueNormKey(cleaned[j].text) === key) {
+      j++;
+    }
+    const streakLen = j - i;
+    if (streakLen >= 3) {
+      const first = cleaned[i];
+      deduped.push({
+        ...first,
+        end: Math.min(first.end, first.start + 1.5)
+      });
+    } else if (streakLen === 2) {
+      const first = cleaned[i];
+      const second = cleaned[i + 1];
+      deduped.push(first);
+      if (second.start - first.end >= 0.25) {
+        deduped.push(second);
+      }
+    } else {
+      deduped.push(cleaned[i]);
+    }
+    i = j;
+  }
+
+  // Pass 3: collapse period-2 alternating loops (A, B, A, B, A, B)
+  const noAltLoop = [];
+  let k = 0;
+  while (k < deduped.length) {
+    if (k + 5 < deduped.length) {
+      const kA = cueNormKey(deduped[k].text);
+      const kB = cueNormKey(deduped[k + 1].text);
+      if (kA && kB && kA !== kB) {
+        let pairs = 1;
+        while (
+          k + pairs * 2 + 1 < deduped.length &&
+          cueNormKey(deduped[k + pairs * 2].text) === kA &&
+          cueNormKey(deduped[k + pairs * 2 + 1].text) === kB
+        ) {
+          pairs++;
+        }
+        if (pairs >= 3) {
+          noAltLoop.push(deduped[k], deduped[k + 1]);
+          k += pairs * 2;
+          continue;
+        }
+      }
+    }
+    noAltLoop.push(deduped[k]);
+    k++;
+  }
+
+  return ensureMonotonicCues(noAltLoop, durationSec);
 }
 
 /**
@@ -359,7 +484,7 @@ export function alignCuesToAudioOnset(cues, audio, sampleRate = 16000, precomput
  * @param {number} [sampleRate=16000]
  * @returns {Array<{start: number, end: number, text: string}>}
  */
-export function splitAndAlignCues(cues, audio, sampleRate = 16000) {
+export function splitAndAlignCues(cues, audio, sampleRate = 16000, durationSec = 0) {
   if (!Array.isArray(cues) || cues.length === 0) return cues;
   const env = computeVocalEnvelope(audio, sampleRate);
   const expanded = [];
@@ -506,7 +631,9 @@ export function splitAndAlignCues(cues, audio, sampleRate = 16000) {
     }
   }
 
-  return env ? alignCuesToAudioOnset(expanded, audio, sampleRate, env) : ensureMonotonicCues(expanded);
+  const effectiveDur = durationSec > 0 ? durationSec : audio ? audio.length / sampleRate : 0;
+  const aligned = env ? alignCuesToAudioOnset(expanded, audio, sampleRate, env) : ensureMonotonicCues(expanded, effectiveDur);
+  return sanitizeRepetitiveCues(aligned, effectiveDur);
 }
 
 const TRAILING_PUNCT_ONLY_RE = /^[,.;:!?。，！？…\u2014\u2013)\]"'»]+$/;
@@ -617,10 +744,13 @@ function findLoudestWindow(env, rangeStart, rangeEnd, windowDur) {
 export function groupWordChunksIntoCues(wordChunks, audio, sampleRate = 16000, durationSec = 0) {
   if (!Array.isArray(wordChunks) || wordChunks.length === 0) return [];
 
-  // Step A: Normalize & merge punctuation
+  // Step A: Normalize & merge punctuation (guard against beyond-duration pileups)
   const words = [];
   let pendingPrefix = "";
   let pendingPrefixStart = null;
+  let lastRawStart = null;
+  let lastNormWord = "";
+  let sameTsRepeat = 0;
 
   for (let i = 0; i < wordChunks.length; i++) {
     const raw = wordChunks[i];
@@ -635,12 +765,16 @@ export function groupWordChunksIntoCues(wordChunks, audio, sampleRate = 16000, d
     const rawStart = typeof ts[0] === "number" && Number.isFinite(ts[0]) ? Math.max(0, ts[0]) : null;
     const rawEnd = typeof ts[1] === "number" && Number.isFinite(ts[1]) ? Math.max(0, ts[1]) : null;
 
+    if (durationSec > 0 && rawStart !== null && rawStart >= durationSec - 0.05 && words.length > 0) {
+      break;
+    }
+
     if (TRAILING_PUNCT_ONLY_RE.test(clean)) {
       if (words.length > 0) {
         const prev = words[words.length - 1];
         prev.text = `${prev.text}${clean}`;
         if (rawEnd !== null && rawEnd > prev.end) {
-          prev.end = durationSec > 0 ? Math.min(durationSec + 0.25, rawEnd) : rawEnd;
+          prev.end = durationSec > 0 ? Math.min(durationSec, rawEnd) : rawEnd;
         }
       }
       continue;
@@ -660,12 +794,35 @@ export function groupWordChunksIntoCues(wordChunks, audio, sampleRate = 16000, d
       continue;
     }
 
+    const normTok = cueNormKey(clean);
+    if (
+      rawStart !== null &&
+      lastRawStart !== null &&
+      Math.abs(rawStart - lastRawStart) <= 0.02 &&
+      normTok &&
+      normTok === lastNormWord
+    ) {
+      sameTsRepeat++;
+      if (sameTsRepeat >= 2) {
+        pendingPrefix = "";
+        pendingPrefixStart = null;
+        continue;
+      }
+    } else {
+      lastRawStart = rawStart;
+      lastNormWord = normTok;
+      sameTsRepeat = 0;
+    }
+
     const prevEnd = words.length > 0 ? words[words.length - 1].end : 0;
     let wStart = rawStart !== null ? rawStart : prevEnd;
     if (pendingPrefixStart !== null && pendingPrefixStart < wStart) {
       wStart = pendingPrefixStart;
     }
     if (wStart < prevEnd) wStart = prevEnd;
+    if (durationSec > 0 && wStart >= durationSec - 0.05 && words.length > 0) {
+      break;
+    }
 
     let wEnd = rawEnd;
     if (wEnd === null) {
@@ -684,10 +841,13 @@ export function groupWordChunksIntoCues(wordChunks, audio, sampleRate = 16000, d
     }
 
     if (durationSec > 0) {
-      wEnd = Math.min(durationSec + 0.25, wEnd);
+      wEnd = Math.min(durationSec, wEnd);
     }
     if (wEnd <= wStart) {
-      wEnd = wStart + 0.18;
+      wEnd = durationSec > 0 ? Math.min(durationSec, wStart + 0.12) : wStart + 0.12;
+    }
+    if (wEnd <= wStart) {
+      break;
     }
 
     const finalText = pendingPrefix ? `${pendingPrefix}${clean}` : clean;
@@ -810,16 +970,16 @@ export function groupWordChunksIntoCues(wordChunks, audio, sampleRate = 16000, d
   for (let i = 0; i < rawCues.length; i++) {
     const cur = rawCues[i];
     const nextStart = i + 1 < rawCues.length ? rawCues[i + 1].start : Infinity;
-    const maxByDur = durationSec > 0 ? durationSec + 0.15 : Infinity;
+    const maxByDur = durationSec > 0 ? durationSec : Infinity;
     const maxByNext = Number.isFinite(nextStart) ? Math.max(cur.start + 0.1, nextStart - 0.02) : Infinity;
 
     let end = Math.min(cur.end + 0.15, maxByNext, maxByDur);
-    const minEnd = Math.min(cur.start + 0.35, Number.isFinite(nextStart) ? nextStart : Infinity);
+    const minEnd = Math.min(cur.start + 0.35, Number.isFinite(nextStart) ? nextStart : Infinity, maxByDur);
     if (end < minEnd) {
       end = minEnd;
     }
     if (end <= cur.start) {
-      end = cur.start + 0.3;
+      end = durationSec > 0 ? Math.min(durationSec, cur.start + 0.2) : cur.start + 0.3;
     }
 
     finalCues.push({
@@ -829,5 +989,5 @@ export function groupWordChunksIntoCues(wordChunks, audio, sampleRate = 16000, d
     });
   }
 
-  return ensureMonotonicCues(finalCues);
+  return sanitizeRepetitiveCues(finalCues, durationSec);
 }

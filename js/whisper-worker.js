@@ -1,5 +1,5 @@
 import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1";
-import { splitAndAlignCues, groupWordChunksIntoCues } from "./audio-aligner.js?v=20";
+import { splitAndAlignCues, groupWordChunksIntoCues, sanitizeRepetitiveCues } from "./audio-aligner.js?v=23";
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
@@ -283,13 +283,69 @@ function normalizeChunks(result, durationFallback = 0) {
   return cues;
 }
 
+function normalizeCueKeyForLoop(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/^[-–—•\s]+/, "")
+    .replace(/[.,!?¡¿。！？…:;'"«»()\[\]]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function hasRawTextRepetitionLoop(rawText) {
+  const s = String(rawText || "").replace(/\s+/g, " ").trim();
+  if (s.length < 18) return false;
+  const loopRe =
+    /((?:[-–—]\s*)?[A-Za-zÀ-ÖØ-öø-ÿ0-9¡¿\u4e00-\u9fff']+(?:\s+[A-Za-zÀ-ÖØ-öø-ÿ0-9¡¿\u4e00-\u9fff']+){0,3}[.,!?¡¿。！？…]*)(?:\s+\1){4,}/i;
+  return loopRe.test(s);
+}
+
+function hasRawWordLoop(wordChunks, rawText, durationSec) {
+  if (hasRawTextRepetitionLoop(rawText)) return true;
+  if (!Array.isArray(wordChunks) || wordChunks.length < 10) return false;
+
+  // Check if an excessive number of tokens piled up at the very end of the clip
+  if (durationSec > 0) {
+    const tailThreshold = Math.max(0, durationSec - 0.6);
+    let tailCount = 0;
+    for (const c of wordChunks) {
+      const t0 = Array.isArray(c?.timestamp) ? c.timestamp[0] : null;
+      if (typeof t0 === "number" && Number.isFinite(t0) && t0 >= tailThreshold) {
+        tailCount++;
+      }
+    }
+    if (tailCount >= 12 && tailCount / wordChunks.length >= 0.45) {
+      return true;
+    }
+  }
+
+  // Check consecutive identical normalized tokens (e.g. "dios" repeated >= 6 times)
+  let streak = 1;
+  let prevTok = "";
+  for (const c of wordChunks) {
+    const tok = normalizeCueKeyForLoop(c?.text);
+    if (!tok) continue;
+    if (tok === prevTok) {
+      streak++;
+      if (streak >= 6) return true;
+    } else {
+      prevTok = tok;
+      streak = 1;
+    }
+  }
+  return false;
+}
+
 function isGarbledOutput(cues, duration, rawText) {
   if (/\uFFFD|[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(String(rawText || ""))) return true;
+  if (hasRawTextRepetitionLoop(rawText)) return true;
   if (!cues.length) return false;
-  if (cues.length > Math.max(16, Math.ceil((duration || 10) * 1.5))) return true;
+  if (cues.length > Math.max(16, Math.ceil((duration || 10) * 1.4))) return true;
   let streak = 1;
   for (let i = 1; i < cues.length; i++) {
-    if (cues[i].text.toLowerCase() === cues[i - 1].text.toLowerCase()) {
+    const prevK = normalizeCueKeyForLoop(cues[i - 1].text);
+    const curK = normalizeCueKeyForLoop(cues[i].text);
+    if (curK && curK === prevK) {
       streak++;
       if (streak >= 3) return true;
     } else {
@@ -301,6 +357,7 @@ function isGarbledOutput(cues, duration, rawText) {
 
 async function runTranscribe({ model, mirror, audio, language, durationSec, forceWasm = true }) {
   await ensureModel({ model, mirror, forceWasm: Boolean(forceWasm) });
+  const effDur = durationSec || (audio ? audio.length / 16000 : 0);
   const baseOptions = {
     task: "transcribe",
     condition_on_previous_text: false
@@ -316,23 +373,52 @@ async function runTranscribe({ model, mirror, audio, language, durationSec, forc
     if (currentSupportsWordTs) {
       try {
         const outWord = await pipe(audio, { ...baseOptions, return_timestamps: "word" });
-        if (Array.isArray(outWord?.chunks) && outWord.chunks.length > 0) {
-          let wordCues = groupWordChunksIntoCues(outWord.chunks, audio, 16000, durationSec || 0);
+        const rawLooped = hasRawWordLoop(outWord?.chunks, outWord?.text, effDur);
+        if (!rawLooped && Array.isArray(outWord?.chunks) && outWord.chunks.length > 0) {
+          let wordCues = groupWordChunksIntoCues(outWord.chunks, audio, 16000, effDur);
           wordCues = wordCues.filter((c) => !isFilteredCueText(c.text));
-          if (wordCues.length > 0 || !cleanText(outWord?.text)) {
+          if (
+            !isGarbledOutput(wordCues, effDur, outWord?.text) &&
+            (wordCues.length > 0 || !cleanText(outWord?.text))
+          ) {
             return { out: outWord, cues: wordCues, usedWordTs: true };
           }
+        }
+        if (rawLooped) {
+          console.warn("Word-level timestamps hit repetition loop, falling back to segment timestamps.");
         }
       } catch (wordErr) {
         console.warn("Word-level timestamps failed, falling back to segment timestamps:", wordErr);
       }
     }
 
-    const outSeg = await pipe(audio, { ...baseOptions, return_timestamps: true });
-    let segCues = normalizeChunks(outSeg, durationSec || 0);
+    let outSeg = await pipe(audio, { ...baseOptions, return_timestamps: true });
+    let segCues = normalizeChunks(outSeg, effDur);
     if (segCues.length > 0) {
-      segCues = splitAndAlignCues(segCues, audio, 16000);
+      segCues = splitAndAlignCues(segCues, audio, 16000, effDur);
     }
+
+    if (isGarbledOutput(segCues, effDur, outSeg?.text)) {
+      try {
+        const dampedOut = await pipe(audio, {
+          ...baseOptions,
+          return_timestamps: true,
+          no_repeat_ngram_size: 4
+        });
+        let dampedCues = normalizeChunks(dampedOut, effDur);
+        if (dampedCues.length > 0) {
+          dampedCues = splitAndAlignCues(dampedCues, audio, 16000, effDur);
+        }
+        if (!isGarbledOutput(dampedCues, effDur, dampedOut?.text)) {
+          outSeg = dampedOut;
+          segCues = dampedCues;
+        }
+      } catch {
+        // Keep sanitized segment cues
+      }
+    }
+
+    segCues = sanitizeRepetitiveCues(segCues, effDur);
     return { out: outSeg, cues: segCues, usedWordTs: false };
   };
 

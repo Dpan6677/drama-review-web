@@ -1,5 +1,5 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=22";
-import { pickNextTranslationTask } from "./translation-queue.js?v=22";
+import { extractAudio16kMono } from "./audio-extractor.js?v=23";
+import { pickNextTranslationTask } from "./translation-queue.js?v=23";
 import {
   translateLines,
   getLastTranslateStats,
@@ -11,7 +11,7 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=22";
+} from "./translator.js?v=23";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -729,7 +729,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=22", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=23", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
