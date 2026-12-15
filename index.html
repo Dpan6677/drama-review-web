@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=20" />
+  <link rel="stylesheet" href="./styles.css?v=21" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -142,7 +142,7 @@
           </div>
 
           <div class="empty-stage" id="emptyStage">
-            <h2>丢入总文件夹，再把任意一集文件夹拖到播放框里</h2>
+            <h2 id="emptyTitle">丢入总文件夹，再把任意一集文件夹拖到播放框里</h2>
             <p id="emptyDesc">
               ① 拖入<b>总文件夹</b>会在右侧保留每集子文件夹；<br />
               ② 把右侧的<b>一集文件夹</b>拖进此播放框（或点击），即按顺序连播该集所有片段，并自动在浏览器内识别+翻译；<br />
@@ -211,6 +211,9 @@
           <div class="spacer"></div>
           <label class="chk" title="按顺序自动连播本集下一片段">
             <input type="checkbox" id="chkAutoChain" checked /> 顺序连播
+          </label>
+          <label class="chk" title="翻译完当前点击的这集后，自动在后台顺延翻译后续集数直到最后一集（不会自动从第 1 集开始；点重译时自动暂停并优先重译）">
+            <input type="checkbox" id="chkAutoNextEp" checked /> 顺延译下集
           </label>
           <label class="chk" title="去掉句末多余逗号句号，并将长句按时间拆分，适合剪映竖屏">
             <input type="checkbox" id="chkJianying" checked /> 剪映排版
@@ -410,6 +413,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=20"></script>
+  <script type="module" src="./js/app.js?v=21"></script>
 </body>
 </html>

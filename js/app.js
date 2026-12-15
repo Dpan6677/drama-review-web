@@ -1,4 +1,5 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=20";
+import { extractAudio16kMono } from "./audio-extractor.js?v=21";
+import { pickNextTranslationTask } from "./translation-queue.js?v=21";
 import { translateLines, getLastTranslateStats, resetChannelHealth, clearCachedLines, isSuspiciousTranslation } from "./translator.js";
 import {
   parseDroppedItemsMulti,
@@ -118,7 +119,10 @@ const el = {
   btnSubOffsetPlus: $("btnSubOffsetPlus"),
   btnSolidMask: $("btnSolidMask"),
   chkAutoChain: $("chkAutoChain"),
+  chkAutoNextEp: $("chkAutoNextEp"),
   chkJianying: $("chkJianying"),
+  emptyTitle: $("emptyTitle"),
+  emptyDesc: $("emptyDesc"),
   btnExportEpisodeSrt: $("btnExportEpisodeSrt"),
   btnExportJianying: $("btnExportJianying"),
   btnQuickMark: $("btnQuickMark"),
@@ -240,6 +244,12 @@ const state = {
 
   pipelineEpoch: 0,
   pipelineRunning: false,
+  prioritySeq: 0,
+  pipelineAnchorEpId: "",
+  pipelineWorkingEpId: "",
+  pipelineWorkingClipId: "",
+  pipelineWorkingIsPriority: false,
+  priorityQueue: [],
   worker: null,
   workerSeq: 0,
   workerPending: new Map(),
@@ -253,6 +263,11 @@ const state = {
   jyTargetDramaId: "",
   pendingHistoryResumeName: ""
 };
+
+const DEFAULT_EMPTY_TITLE = "丢入总文件夹，再把任意一集文件夹拖到播放框里";
+const DEFAULT_EMPTY_DESC = `① 拖入<b>总文件夹</b>会在右侧保留每集子文件夹；<br />
+              ② 把右侧的<b>一集文件夹</b>拖进此播放框（或点击），即按顺序连播该集所有片段，并自动在浏览器内识别+翻译；<br />
+              ③ 上方片段条支持拖拽调序与删去多余重跑段，完成后点<b>「导出本集中文字幕 (.srt)」</b>。`;
 
 /* ---------------- Helpers ---------------- */
 function showToast(msg, ms = 2600) {
@@ -373,6 +388,11 @@ function loadPrefs() {
       el.chkMirror.checked = false;
     }
     if (typeof p.autoChain === "boolean") el.chkAutoChain.checked = p.autoChain;
+    if (typeof p.autoNextEp === "boolean" && el.chkAutoNextEp) {
+      el.chkAutoNextEp.checked = p.autoNextEp;
+    } else if (el.chkAutoNextEp) {
+      el.chkAutoNextEp.checked = true;
+    }
     if (typeof p.jianying === "boolean") el.chkJianying.checked = p.jianying;
     if (typeof p.subAutoScroll === "boolean") el.chkSubAutoScroll.checked = p.subAutoScroll;
     if (p.subRailScope === "clip" || p.subRailScope === "episode") state.subRailScope = p.subRailScope;
@@ -404,6 +424,7 @@ function savePrefs() {
         mirror: el.chkMirror.checked,
         mirrorV2: true,
         autoChain: el.chkAutoChain.checked,
+        autoNextEp: el.chkAutoNextEp ? el.chkAutoNextEp.checked : true,
         jianying: el.chkJianying.checked,
         subAutoScroll: el.chkSubAutoScroll.checked,
         subRailScope: state.subRailScope,
@@ -681,7 +702,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=20", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=21", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -838,17 +859,27 @@ function hasReadableTargetText(tr, orig, targetLang) {
   return !isSuspiciousTranslation(orig, t, targetLang);
 }
 
-async function processClip(ep, clip, { retranslateOnly = false } = {}) {
-  if (!clip) return;
+async function processClip(
+  ep,
+  clip,
+  { retranslateOnly = false, isPriority = false, expectedPrioritySeq = null } = {}
+) {
+  if (!clip) return { preempted: false };
   if (clip.promise) return clip.promise;
+
+  const isPreempted = () =>
+    !isPriority && expectedPrioritySeq !== null && state.prioritySeq !== expectedPrioritySeq;
 
   clip.status = "working";
   clip.error = "";
-  renderClipStrip();
-  if (getActiveClip() === clip) {
-    el.subPendingBadge.style.display = "flex";
-    renderSubRail();
+  if (state.activeEpisodeId === ep.id) {
+    renderClipStrip();
+    if (getActiveClip() === clip) {
+      el.subPendingBadge.style.display = "flex";
+      renderSubRail();
+    }
   }
+  renderEpisodeFolders();
 
   const run = async () => {
     const sourceLang = el.selLang.value || "auto";
@@ -861,12 +892,22 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
     if (retranslateOnly && Array.isArray(clip.cues) && clip.cues.length > 0) {
       rawCues = clip.cues.map((c) => ({ start: c.start, end: c.end, text: c.orig }));
     } else if (clip.subFile) {
+      if (isPreempted()) {
+        clip.status = "idle";
+        return { preempted: true };
+      }
       if (getActiveClip() === clip) {
         el.transProgress.textContent = `读取外挂字幕：${clip.name}...`;
       }
       const rawText = await clip.subFile.text();
       rawCues = parseSrtOrVtt(rawText);
+    } else if (Array.isArray(clip._cachedRawCues) && clip._cachedRawCues.length > 0 && !clip.needsRequeue) {
+      rawCues = clip._cachedRawCues;
     } else {
+      if (isPreempted()) {
+        clip.status = "idle";
+        return { preempted: true };
+      }
       if (getActiveClip() === clip) {
         el.transProgress.textContent = `提取音轨：${clip.name}...`;
       }
@@ -878,10 +919,16 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
         if (!clip.duration) clip.duration = durationSec;
       }
 
+      if (isPreempted()) {
+        clip.status = "idle";
+        return { preempted: true };
+      }
+
       if (!samples) {
+        clip._cachedRawCues = null;
         clip.cues = [];
         clip.status = "done";
-        return;
+        return { preempted: false };
       }
 
       if (getActiveClip() === clip) {
@@ -905,10 +952,25 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
       rawCues = Array.isArray(res?.cues) ? res.cues : [];
     }
 
+    if (clip.needsRequeue) {
+      clip._cachedRawCues = null;
+      clip.status = "idle";
+      return { preempted: true };
+    }
+
+    if (isPreempted()) {
+      if (rawCues.length > 0 && !retranslateOnly && !clip.subFile) {
+        clip._cachedRawCues = rawCues;
+      }
+      clip.status = "idle";
+      return { preempted: true };
+    }
+
     if (rawCues.length === 0) {
+      clip._cachedRawCues = null;
       clip.cues = [];
       clip.status = "done";
-      return;
+      return { preempted: false };
     }
 
     const origLines = rawCues.map((c) => c.text);
@@ -923,7 +985,14 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
       sourceLang
     );
 
+    if (clip.needsRequeue) {
+      clip._cachedRawCues = null;
+      clip.status = "idle";
+      return { preempted: true };
+    }
+
     const stats = getLastTranslateStats();
+    clip._cachedRawCues = null;
     clip.cues = rawCues.map((c, idx) => {
       const tr = translated[idx] || "";
       const trOk = hasReadableTargetText(tr, c.text, targetLang);
@@ -942,10 +1011,16 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
     if (state.activeEpisodeId === ep.id && clip.lastChannel) {
       renderChannelBadge(clip.lastChannel);
     }
+    return { preempted: false };
   };
 
   clip.promise = run()
     .catch((err) => {
+      if (clip.needsRequeue) {
+        clip.status = "idle";
+        clip.error = "";
+        return { preempted: true };
+      }
       clip.status = "error";
       const rawMsg = err?.message || String(err);
       clip.error = /Failed to fetch/i.test(rawMsg)
@@ -954,67 +1029,166 @@ async function processClip(ep, clip, { retranslateOnly = false } = {}) {
       if (getActiveClip() === clip) {
         el.transProgress.textContent = `处理异常：${clip.error}`;
       }
+      return { preempted: false };
     })
     .finally(() => {
       clip.promise = null;
+      if (clip.needsRequeue) {
+        clip.needsRequeue = false;
+        clip._cachedRawCues = null;
+        clip.cues = [];
+        clip.status = "idle";
+        clip.error = "";
+        clip.lastChannel = "";
+      }
       if (state.activeEpisodeId === ep.id) {
         if (getActiveClip() === clip) {
           el.subPendingBadge.style.display = "none";
-          updateEpisodeProgressLabel(ep);
           updateSubtitleOverlay();
         }
         renderClipStrip();
-        renderEpisodeFolders();
         renderSubRail();
         updateTimelineStrip();
       }
+      renderEpisodeFolders();
+      updateEpisodeProgressLabel(getActiveEpisode());
     });
 
   return clip.promise;
 }
 
-async function startEpisodePipeline(ep, { retranslateOnly = false, forceReset = false } = {}) {
-  if (!ep || ep.clips.length === 0) return;
-  const epoch = ++state.pipelineEpoch;
-  state.pipelineRunning = true;
+function activateForwardTranslationFrom(ep) {
+  if (!ep || !Array.isArray(ep.clips) || ep.clips.length === 0) return;
+  state.pipelineAnchorEpId = ep.id;
+  if (
+    state.pipelineWorkingEpId &&
+    state.pipelineWorkingEpId !== ep.id &&
+    !state.pipelineWorkingIsPriority &&
+    ep.clips.some((c) => c.status === "idle")
+  ) {
+    state.prioritySeq++;
+  }
+  ensureTranslationScheduler();
+}
+
+function queueEpisodeRetranslate(ep, { retranslateOnly = false, forceReset = true, setAnchor = true } = {}) {
+  if (!ep || !Array.isArray(ep.clips) || ep.clips.length === 0) return;
+  state.prioritySeq++;
+  if (setAnchor) {
+    state.pipelineAnchorEpId = ep.id;
+  }
 
   if (forceReset) {
     resetChannelHealth();
     for (const c of ep.clips) {
-      if (!retranslateOnly) c.cues = [];
-      c.status = "idle";
-      c.error = "";
-      c.lastChannel = "";
+      c._cachedRawCues = null;
+      if (c.status === "working" || c.promise) {
+        c.needsRequeue = true;
+      } else {
+        if (!retranslateOnly) c.cues = [];
+        c.status = "idle";
+        c.error = "";
+        c.lastChannel = "";
+      }
     }
-    renderClipStrip();
-    renderSubRail();
+    if (state.activeEpisodeId === ep.id) {
+      state.lastSubKey = "";
+      updateSubtitleOverlay();
+      renderClipStrip();
+      renderSubRail();
+    }
+    renderEpisodeFolders();
+    updateEpisodeProgressLabel(getActiveEpisode());
   }
 
-  updateEpisodeProgressLabel(ep);
+  state.priorityQueue = state.priorityQueue.filter(
+    (item) => !(item.dramaId === state.activeDramaId && item.epId === ep.id && item.type === "episode")
+  );
+  state.priorityQueue.unshift({
+    type: "episode",
+    dramaId: state.activeDramaId,
+    epId: ep.id,
+    retranslateOnly: Boolean(retranslateOnly)
+  });
+
+  ensureTranslationScheduler();
+}
+
+async function ensureTranslationScheduler() {
+  if (state.pipelineRunning) return;
+  const epoch = ++state.pipelineEpoch;
+  state.pipelineRunning = true;
 
   try {
-    while (state.pipelineEpoch === epoch && state.activeEpisodeId === ep.id) {
-      // Prioritize whichever clip the user is currently playing
-      let nextClip = null;
-      if (
-        state.activeClipIndex >= 0 &&
-        state.activeClipIndex < ep.clips.length &&
-        ep.clips[state.activeClipIndex].status === "idle"
-      ) {
-        nextClip = ep.clips[state.activeClipIndex];
-      } else {
-        nextClip = ep.clips.find((c) => c.status === "idle") || null;
+    while (state.pipelineEpoch === epoch) {
+      const autoNext = el.chkAutoNextEp ? el.chkAutoNextEp.checked : true;
+      const task = pickNextTranslationTask({
+        episodes: state.episodeFolders,
+        activeDramaId: state.activeDramaId,
+        activeEpisodeId: state.activeEpisodeId,
+        activeClipIndex: state.activeClipIndex,
+        anchorEpId: state.pipelineAnchorEpId,
+        autoTranslateNextEp: autoNext,
+        priorityQueue: state.priorityQueue
+      });
+
+      if (!task) break;
+
+      if (task.waitForWorking) {
+        const workingClip = (task.ep?.clips || []).find((c) => c.promise);
+        if (workingClip && workingClip.promise) {
+          await workingClip.promise;
+        } else {
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        continue;
       }
 
-      if (!nextClip) break;
-      await processClip(ep, nextClip, { retranslateOnly });
+      state.pipelineWorkingEpId = task.ep.id;
+      state.pipelineWorkingClipId = task.clip.id;
+      state.pipelineWorkingIsPriority = Boolean(task.isPriority);
+      renderEpisodeFolders();
+      updateEpisodeProgressLabel(getActiveEpisode());
+
+      const seqSnapshot = state.prioritySeq;
+      await processClip(task.ep, task.clip, {
+        retranslateOnly: task.retranslateOnly,
+        isPriority: task.isPriority,
+        expectedPrioritySeq: seqSnapshot
+      });
+
+      if (
+        state.pipelineEpoch === epoch &&
+        task.isPriority &&
+        task.priorityType === "clip" &&
+        task.clip.status !== "idle"
+      ) {
+        if (task.clip.status === "done") {
+          showToast(`✓ 片段「${task.clip.name}」重译完成（共 ${(task.clip.cues || []).length} 句）`, 3200);
+        } else if (task.clip.status === "error") {
+          showToast(`⚠ 片段「${task.clip.name}」重译失败：${task.clip.error || "请检查网络"}`, 4000);
+        }
+      }
     }
   } finally {
     if (state.pipelineEpoch === epoch) {
       state.pipelineRunning = false;
-      updateEpisodeProgressLabel(ep);
+      state.pipelineWorkingEpId = "";
+      state.pipelineWorkingClipId = "";
+      state.pipelineWorkingIsPriority = false;
+      renderEpisodeFolders();
+      updateEpisodeProgressLabel(getActiveEpisode());
     }
   }
+}
+
+async function startEpisodePipeline(ep, { retranslateOnly = false, forceReset = false } = {}) {
+  if (!ep || ep.clips.length === 0) return;
+  if (forceReset) {
+    queueEpisodeRetranslate(ep, { retranslateOnly, forceReset: true, setAnchor: true });
+    return;
+  }
+  activateForwardTranslationFrom(ep);
 }
 
 function renderChannelBadge(channelLabel) {
@@ -1043,16 +1217,52 @@ function updateEpisodeProgressLabel(ep) {
   if (!ep || state.activeEpisodeId !== ep.id) return;
   const doneCnt = ep.clips.filter((c) => c.status === "done").length;
   const errCnt = ep.clips.filter((c) => c.status === "error").length;
+  const workingCnt = ep.clips.filter((c) => c.status === "working").length;
   const totalCues = ep.clips.reduce((acc, c) => acc + (c.cues ? c.cues.length : 0), 0);
   const activeCh = [...ep.clips].reverse().find((c) => c.lastChannel)?.lastChannel || "";
   renderChannelBadge(activeCh);
 
+  if (state.pipelineWorkingIsPriority && state.pipelineWorkingEpId === ep.id) {
+    el.transProgress.textContent = `⚡ 优先重译中（已暂停其他集）：已完成 ${doneCnt}/${ep.clips.length} 段`;
+    return;
+  }
+
   if (doneCnt + errCnt >= ep.clips.length && ep.clips.length > 0) {
     const chTxt = activeCh ? ` · ${activeCh}` : "";
-    el.transProgress.textContent = errCnt
+    let baseTxt = errCnt
       ? `本集处理完成（${doneCnt}/${ep.clips.length} 成功，${errCnt} 异常）`
       : `本集已译完 (${totalCues} 句${chTxt})`;
+
+    if (state.pipelineWorkingEpId && state.pipelineWorkingEpId !== ep.id) {
+      const bgEp = state.episodeFolders.find((e) => e.id === state.pipelineWorkingEpId);
+      if (bgEp) {
+        const bgDone = bgEp.clips.filter((c) => c.status === "done").length;
+        baseTxt += state.pipelineWorkingIsPriority
+          ? ` · ⚡ 优先重译：${bgEp.name} (${bgDone}/${bgEp.clips.length})`
+          : ` · ⏭ 后台顺延：${bgEp.name} (${bgDone}/${bgEp.clips.length})`;
+      }
+    } else if (state.pipelineAnchorEpId && !state.pipelineRunning) {
+      const epIdx = state.episodeFolders.findIndex((e) => e.id === ep.id);
+      const anchorIdx = state.episodeFolders.findIndex((e) => e.id === state.pipelineAnchorEpId);
+      const tailFromIdx = anchorIdx >= 0 ? anchorIdx : epIdx;
+      if (
+        tailFromIdx >= 0 &&
+        state.episodeFolders.length - tailFromIdx > 1 &&
+        (el.chkAutoNextEp ? el.chkAutoNextEp.checked : true)
+      ) {
+        const allTailDone = state.episodeFolders
+          .slice(tailFromIdx)
+          .every((e) => e.clips.length > 0 && e.clips.every((c) => c.status === "done" || c.status === "error"));
+        if (allTailDone) {
+          baseTxt += " · ✓ 后续至末集已全译完";
+        }
+      }
+    }
+
+    el.transProgress.textContent = baseTxt;
     el.subPendingBadge.style.display = "none";
+  } else if (doneCnt === 0 && errCnt === 0 && workingCnt === 0 && !state.pipelineRunning) {
+    el.transProgress.textContent = "待命未翻译 · 点击右侧本集或「重译本集」开始翻译并顺延后续";
   } else {
     el.transProgress.textContent = `按顺序识别翻译中：已完成 ${doneCnt}/${ep.clips.length} 段`;
   }
@@ -1072,6 +1282,7 @@ async function retranslateSingleClip(ep, clip) {
   clearCachedLines((clip.cues || []).map((c) => c.orig), targetLang);
   resetChannelHealth();
 
+  clip._cachedRawCues = null;
   clip.cues = [];
   clip.status = "idle";
   clip.error = "";
@@ -1080,18 +1291,26 @@ async function retranslateSingleClip(ep, clip) {
     state.lastSubKey = "";
     updateSubtitleOverlay();
   }
-  renderClipStrip();
-  renderEpisodeFolders();
-  renderSubRail();
-
-  showToast(`↻ 正在重新识别并翻译片段「${clip.name}」...`);
-  await processClip(ep, clip, { retranslateOnly: false });
-
-  if (clip.status === "done") {
-    showToast(`✓ 片段「${clip.name}」重译完成（共 ${(clip.cues || []).length} 句）`, 3200);
-  } else if (clip.status === "error") {
-    showToast(`⚠ 片段「${clip.name}」重译失败：${clip.error || "请检查网络"}`, 4000);
+  if (state.activeEpisodeId === ep.id) {
+    renderClipStrip();
+    renderSubRail();
   }
+  renderEpisodeFolders();
+
+  state.prioritySeq++;
+  state.priorityQueue = state.priorityQueue.filter(
+    (item) => !(item.dramaId === state.activeDramaId && item.epId === ep.id && item.clipId === clip.id)
+  );
+  state.priorityQueue.unshift({
+    type: "clip",
+    dramaId: state.activeDramaId,
+    epId: ep.id,
+    clipId: clip.id,
+    retranslateOnly: false
+  });
+
+  showToast(`⚡ 优先重译片段「${clip.name}」（已暂停其他翻译，完成后自动继续）...`, 3200);
+  ensureTranslationScheduler();
 }
 
 /* ---------------- Loading Multiple Dramas & Workspace Switching ---------------- */
@@ -1160,7 +1379,13 @@ function renderDramaBar() {
 
 function resetStageToEmpty() {
   state.pipelineEpoch++;
+  state.prioritySeq++;
   state.pipelineRunning = false;
+  state.pipelineAnchorEpId = "";
+  state.pipelineWorkingEpId = "";
+  state.pipelineWorkingClipId = "";
+  state.pipelineWorkingIsPriority = false;
+  state.priorityQueue = [];
   try {
     el.player.pause();
     el.player.removeAttribute("src");
@@ -1177,6 +1402,8 @@ function resetStageToEmpty() {
   state.activeEpisodeId = "";
   state.activeClipIndex = -1;
   state.blobUrls = new Map();
+  if (el.emptyTitle) el.emptyTitle.textContent = DEFAULT_EMPTY_TITLE;
+  if (el.emptyDesc) el.emptyDesc.innerHTML = DEFAULT_EMPTY_DESC;
   el.emptyStage.style.display = "flex";
   el.subPendingBadge.style.display = "none";
   el.subBox.style.display = "none";
@@ -1217,7 +1444,7 @@ function closeDramaFromWorkspace(dramaId) {
   }
 }
 
-async function switchToDrama(dramaId, targetEpisodeName = "") {
+async function switchToDrama(dramaId, targetEpisodeName = "", { autoTranslate = false } = {}) {
   const next = state.dramas.find((d) => d.id === dramaId);
   if (!next) return;
 
@@ -1227,7 +1454,13 @@ async function switchToDrama(dramaId, targetEpisodeName = "") {
   }
 
   state.pipelineEpoch++;
+  state.prioritySeq++;
   state.pipelineRunning = false;
+  state.pipelineAnchorEpId = "";
+  state.pipelineWorkingEpId = "";
+  state.pipelineWorkingClipId = "";
+  state.pipelineWorkingIsPriority = false;
+  state.priorityQueue = [];
   try {
     el.player.pause();
   } catch {
@@ -1259,20 +1492,42 @@ async function switchToDrama(dramaId, targetEpisodeName = "") {
   if (!epToPlay && state.activeEpisodeId) {
     epToPlay = state.episodeFolders.find((e) => e.id === state.activeEpisodeId) || null;
   }
-  if (!epToPlay && state.episodeFolders.length > 0) {
+  if (!epToPlay && state.episodeFolders.length === 1) {
     epToPlay = state.episodeFolders[0];
   }
 
   if (epToPlay) {
     const clipIdx =
       epToPlay.id === state.activeEpisodeId && state.activeClipIndex >= 0 ? state.activeClipIndex : 0;
-    await loadAndPlayEpisode(epToPlay, clipIdx);
+    await loadAndPlayEpisode(epToPlay, clipIdx, 0, {
+      autoPlay: autoTranslate,
+      autoTranslate
+    });
   } else {
+    try {
+      el.player.removeAttribute("src");
+      el.player.load();
+    } catch {
+      // Ignore
+    }
+    el.subPendingBadge.style.display = "none";
+    el.subBox.style.display = "none";
+    if (el.emptyTitle) {
+      el.emptyTitle.textContent = `已载入「${next.name}」（共 ${next.episodeFolders.length} 集）`;
+    }
+    if (el.emptyDesc) {
+      el.emptyDesc.innerHTML =
+        "请点击右侧任意一集（例如第 16 集）开始播放与识别：系统会优先翻译该集并自动顺延翻译后续集数至最后一集，<b>不会自动从第 1 集开始</b>。";
+    }
+    el.transProgress.textContent = "待命 · 请点击右侧任意一集开始识别翻译";
     el.emptyStage.style.display = "flex";
   }
 }
 
-async function addOrUpdateDramas(dramaBatches, { autoPlayFirst = false, preferredEpisodeName = "" } = {}) {
+async function addOrUpdateDramas(
+  dramaBatches,
+  { autoPlayFirst = false, preferredEpisodeName = "", autoTranslateFirst = false } = {}
+) {
   if (!dramaBatches || dramaBatches.length === 0) {
     showToast("未检测到支持的视频文件（支持 mp4 / mov / mkv / webm / m4v）");
     return;
@@ -1307,8 +1562,8 @@ async function addOrUpdateDramas(dramaBatches, { autoPlayFirst = false, preferre
       existing.jyImportedEps = saved.jyImportedEps || existing.jyImportedEps || {};
       existing.dirHandle = batch.dirHandle || existing.dirHandle || null;
       existing.hasDirHandle = Boolean(existing.dirHandle || existing.hasDirHandle);
-      existing.activeEpisodeId = episodes[0]?.id || "";
-      existing.activeClipIndex = 0;
+      existing.activeEpisodeId = episodes.length === 1 ? episodes[0]?.id || "" : "";
+      existing.activeClipIndex = episodes.length === 1 ? 0 : -1;
       if (existing.id === state.activeDramaId) {
         state.episodeFolders = existing.episodeFolders;
         state.notes = existing.notes;
@@ -1349,7 +1604,7 @@ async function addOrUpdateDramas(dramaBatches, { autoPlayFirst = false, preferre
   updateHistoryUI();
 
   if (autoPlayFirst || !state.activeDramaId || dramaBatches.length === 1) {
-    await switchToDrama(firstTargetId, preferredEpisodeName);
+    await switchToDrama(firstTargetId, preferredEpisodeName, { autoTranslate: autoTranslateFirst });
   }
 
   if (dramaBatches.length > 1) {
@@ -1511,7 +1766,8 @@ async function pickRootFolder() {
     try {
       const dirHandle = await window.showDirectoryPicker({ mode: "read" });
       const dramas = await parseDirectoryHandleMulti(dirHandle);
-      await addOrUpdateDramas(dramas, { autoPlayFirst: dramas.length === 1 });
+      const isSingleEp = dramas.length === 1 && dramas[0].episodes.length === 1;
+      await addOrUpdateDramas(dramas, { autoPlayFirst: isSingleEp, autoTranslateFirst: isSingleEp });
       return;
     } catch (err) {
       if (err && err.name === "AbortError") return;
@@ -1636,7 +1892,11 @@ async function resumeDramaFromHistory(dramaName, forcePick = false) {
           await saveDramaDirHandle(matched.name, handle);
         }
         el.historyModal.classList.remove("show");
-        await addOrUpdateDramas([matched], { autoPlayFirst: true, preferredEpisodeName: targetEp });
+        await addOrUpdateDramas([matched], {
+          autoPlayFirst: false,
+          preferredEpisodeName: targetEp,
+          autoTranslateFirst: false
+        });
         return;
       }
       showToast("所选文件夹内未检测到视频文件");
@@ -1667,10 +1927,9 @@ function updateTimelineStrip() {
   if (!state.capturedLocked) updateComposerTimeUi();
 }
 
-async function loadAndPlayEpisode(ep, startClipIdx = 0, startSeekSec = 0, { autoPlay = true } = {}) {
+async function loadAndPlayEpisode(ep, startClipIdx = 0, startSeekSec = 0, { autoPlay = true, autoTranslate = true } = {}) {
   if (!ep || ep.clips.length === 0) return;
 
-  const isDifferentEp = state.activeEpisodeId !== ep.id;
   state.activeEpisodeId = ep.id;
   state.activeClipIndex = Math.max(0, Math.min(ep.clips.length - 1, startClipIdx || 0));
 
@@ -1687,8 +1946,8 @@ async function loadAndPlayEpisode(ep, startClipIdx = 0, startSeekSec = 0, { auto
   hydrateEpisodeDurations(ep);
   updateEpisodeProgressLabel(ep);
 
-  if (isDifferentEp || ep.clips.some((c) => c.status === "idle")) {
-    startEpisodePipeline(ep, { retranslateOnly: false, forceReset: false });
+  if (autoTranslate) {
+    activateForwardTranslationFrom(ep);
   }
 }
 
@@ -2134,8 +2393,8 @@ function renderClipStrip() {
     pill.addEventListener("click", (e) => {
       if (e.target.closest(".clip-op-btn")) return;
       playClipAtIndex(idx, 0);
-      if (c.status === "idle" && !state.pipelineRunning) {
-        startEpisodePipeline(ep);
+      if (c.status === "idle") {
+        activateForwardTranslationFrom(ep);
       }
     });
     pill.querySelector(".retry").addEventListener("click", (e) => {
@@ -2259,14 +2518,29 @@ function renderEpisodeFolders() {
     const noteCnt = state.notes.filter((n) => n.episodeName === ep.name).length;
     const redoPendingCnt = state.redos.filter((r) => r.episodeName === ep.name && !r.done).length;
     const jyInfo = (state.jyImportedEps || {})[ep.name];
-    const allClipsDone = ep.clips.length > 0 && ep.clips.every((c) => c.status === "done");
+    const doneCnt = ep.clips.filter((c) => c.status === "done").length;
+    const allClipsDone = ep.clips.length > 0 && doneCnt === ep.clips.length;
+    const isEpWorking =
+      ep.id === state.pipelineWorkingEpId || ep.clips.some((c) => c.status === "working");
+    let countPillCls = "ep-count-pill";
+    let countPillTxt = `${ep.clips.length}段`;
+    if (allClipsDone) {
+      countPillCls += " is-done";
+      countPillTxt = `${ep.clips.length}段 ✓`;
+    } else if (isEpWorking) {
+      countPillCls += " is-translating";
+      countPillTxt = `${doneCnt}/${ep.clips.length} 译中⚡`;
+    } else if (doneCnt > 0) {
+      countPillCls += " is-paused";
+      countPillTxt = `${doneCnt}/${ep.clips.length}${state.priorityQueue.length > 0 ? " 暂停" : " 已译"}`;
+    }
 
     div.innerHTML = `
       <span class="ep-drag-handle" title="按住拖到左侧播放框">⋮⋮</span>
       <span class="ep-badge ${badgeCls}">${badgeTxt}</span>
       <span class="ep-name" title="${escapeHtml(ep.name)}">${escapeHtml(ep.name)}</span>
       ${jyInfo ? `<span class="ep-jy-tag" title="已导入剪映草稿「${escapeHtml(jyInfo.draftName || "")}」">🎬</span>` : ""}
-      <span class="ep-count-pill">${ep.clips.length}段${allClipsDone ? " ✓" : ""}</span>
+      <span class="${countPillCls}">${countPillTxt}</span>
       ${redoPendingCnt > 0 ? `<span class="ep-meta" title="待重做素材标记">🔁${redoPendingCnt}</span>` : ""}
       ${noteCnt > 0 ? `<span class="ep-meta">${noteCnt}条</span>` : ""}
     `;
@@ -2858,7 +3132,7 @@ async function prepareEpisodeCuesForExport(ep, { includeVideoDimensions = false 
       clip.videoHeight = meta.height;
     }
     if (clip.status === "idle") {
-      await processClip(ep, clip);
+      await processClip(ep, clip, { isPriority: true });
     } else if (clip.promise) {
       await clip.promise;
     }
@@ -3431,7 +3705,11 @@ function bindDragAndDrop() {
 
     const droppedOnPlayer = Boolean(e.target && el.videoWrap.contains(e.target));
     const dramas = await parseDroppedItemsMulti(e.dataTransfer);
-    await addOrUpdateDramas(dramas, { autoPlayFirst: droppedOnPlayer || dramas.length === 1 });
+    const isSingleEp = dramas.length === 1 && dramas[0].episodes.length === 1;
+    await addOrUpdateDramas(dramas, {
+      autoPlayFirst: droppedOnPlayer || isSingleEp,
+      autoTranslateFirst: droppedOnPlayer || isSingleEp
+    });
   });
 }
 
@@ -3458,9 +3736,11 @@ function bindEvents() {
         el.historyModal.classList.remove("show");
         preferredEp = getSavedDramaRecord(resumeName).lastEpisodeName || "";
       }
+      const isSingleEp = dramas.length === 1 && dramas[0].episodes.length === 1;
       await addOrUpdateDramas(dramas, {
-        autoPlayFirst: dramas.length === 1 || Boolean(resumeName),
-        preferredEpisodeName: preferredEp
+        autoPlayFirst: isSingleEp,
+        preferredEpisodeName: preferredEp,
+        autoTranslateFirst: isSingleEp
       });
       el.inputRootFolder.value = "";
     }
@@ -3470,7 +3750,7 @@ function bindEvents() {
     if (el.inputFiles.files && el.inputFiles.files.length > 0) {
       const firstName = el.inputFiles.files[0].name.replace(/\.[^.]+$/, "");
       const dramas = parseFileListMulti(el.inputFiles.files, `单集片段_${firstName}`);
-      await addOrUpdateDramas(dramas, { autoPlayFirst: true });
+      await addOrUpdateDramas(dramas, { autoPlayFirst: true, autoTranslateFirst: true });
       el.inputFiles.value = "";
     }
   });
@@ -3559,6 +3839,14 @@ function bindEvents() {
   }
   el.chkMirror.addEventListener("change", savePrefs);
   el.chkAutoChain.addEventListener("change", savePrefs);
+  if (el.chkAutoNextEp) {
+    el.chkAutoNextEp.addEventListener("change", () => {
+      savePrefs();
+      if (el.chkAutoNextEp.checked && state.pipelineAnchorEpId) {
+        ensureTranslationScheduler();
+      }
+    });
+  }
   el.chkJianying.addEventListener("change", savePrefs);
   el.chkSubAutoScroll.addEventListener("change", savePrefs);
 
@@ -3599,8 +3887,8 @@ function bindEvents() {
     const targetLang = el.selTargetLang.value || "zh-CN";
     const allLines = ep.clips.flatMap((c) => (c.cues || []).map((cue) => cue.orig));
     clearCachedLines(allLines, targetLang);
-    showToast(`正在强制重译「${ep.name}」...`);
-    startEpisodePipeline(ep, { retranslateOnly: false, forceReset: true });
+    showToast(`⚡ 优先重译「${ep.name}」（已暂停其他集翻译，完成后自动顺延后续）...`, 3200);
+    queueEpisodeRetranslate(ep, { retranslateOnly: false, forceReset: true, setAnchor: true });
   });
 
   el.btnToggleSubRail.addEventListener("click", () => {
@@ -3859,8 +4147,8 @@ function bindEvents() {
     const nextIdx = state.activeClipIndex + 1;
     if (nextIdx < ep.clips.length) {
       playClipAtIndex(nextIdx, 0);
-      if (ep.clips[nextIdx].status === "idle" && !state.pipelineRunning) {
-        startEpisodePipeline(ep);
+      if (ep.clips[nextIdx].status === "idle") {
+        activateForwardTranslationFrom(ep);
       }
     } else {
       showToast(`「${ep.name}」全部 ${ep.clips.length} 个片段已播放完毕！`);

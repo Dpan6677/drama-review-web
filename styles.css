@@ -741,6 +741,15 @@ input[type="range"] { accent-color: var(--accent); width: 66px; cursor: pointer;
   font-size: 11px; color: var(--text); background: var(--input-bg); border: 1px solid var(--border);
   padding: 1px 7px; border-radius: 999px; flex-shrink: 0; font-weight: 600;
 }
+.ep-count-pill.is-done {
+  color: var(--green-text); background: var(--green-soft); border-color: rgba(16, 185, 129, 0.28);
+}
+.ep-count-pill.is-translating {
+  color: var(--accent-text); background: var(--accent-soft); border-color: var(--accent);
+}
+.ep-count-pill.is-paused {
+  color: var(--amber-text); background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.35);
+}
 .ep-meta { font-size: 11px; color: var(--amber-text); font-weight: 700; flex-shrink: 0; }
 .ep-actions { display: flex; gap: 5px; margin-top: 7px; flex-shrink: 0; align-items: center; }
 
