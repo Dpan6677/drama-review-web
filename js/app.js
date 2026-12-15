@@ -1,6 +1,17 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=21";
-import { pickNextTranslationTask } from "./translation-queue.js?v=21";
-import { translateLines, getLastTranslateStats, resetChannelHealth, clearCachedLines, isSuspiciousTranslation } from "./translator.js";
+import { extractAudio16kMono } from "./audio-extractor.js?v=22";
+import { pickNextTranslationTask } from "./translation-queue.js?v=22";
+import {
+  translateLines,
+  getLastTranslateStats,
+  resetChannelHealth,
+  clearCachedLines,
+  isSuspiciousTranslation,
+  LLM_PRESETS,
+  getLlmConfig,
+  saveLlmConfig,
+  isLlmActive,
+  testLlmConnection
+} from "./translator.js?v=22";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -78,6 +89,7 @@ const el = {
   chkForceWasm: $("chkForceWasm"),
   chkMirror: $("chkMirror"),
   btnPreloadModel: $("btnPreloadModel"),
+  btnLlmSettings: $("btnLlmSettings"),
   aiStatusPill: $("aiStatusPill"),
   aiProgressBar: $("aiProgressBar"),
   aiProgressFill: $("aiProgressFill"),
@@ -199,6 +211,21 @@ const el = {
   historyList: $("historyList"),
   btnClearAllHistory: $("btnClearAllHistory"),
   btnCloseHistoryModal: $("btnCloseHistoryModal"),
+
+  llmModal: $("llmModal"),
+  chkLlmEnabled: $("chkLlmEnabled"),
+  selLlmProvider: $("selLlmProvider"),
+  inpLlmUrl: $("inpLlmUrl"),
+  inpLlmModel: $("inpLlmModel"),
+  inpLlmKey: $("inpLlmKey"),
+  btnToggleLlmKeyVis: $("btnToggleLlmKeyVis"),
+  inpLlmGlossary: $("inpLlmGlossary"),
+  inpLlmStyle: $("inpLlmStyle"),
+  llmTestResult: $("llmTestResult"),
+  btnTestLlm: $("btnTestLlm"),
+  btnClearLlmKey: $("btnClearLlmKey"),
+  btnCloseLlmModal: $("btnCloseLlmModal"),
+  btnSaveLlmModal: $("btnSaveLlmModal"),
 
   toast: $("toast")
 };
@@ -702,7 +729,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=21", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=22", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -974,6 +1001,18 @@ async function processClip(
     }
 
     const origLines = rawCues.map((c) => c.text);
+    const clipIdx = ep.clips.indexOf(clip);
+    let contextLines = [];
+    if (clipIdx > 0) {
+      const prevCues = ep.clips[clipIdx - 1]?.cues;
+      if (Array.isArray(prevCues) && prevCues.length > 0) {
+        contextLines = prevCues
+          .slice(-2)
+          .map((c) => (c.tr ? `${c.orig} => ${c.tr}` : c.orig))
+          .filter(Boolean);
+      }
+    }
+
     const translated = await translateLines(
       origLines,
       targetLang,
@@ -982,7 +1021,8 @@ async function processClip(
           el.transProgress.textContent = `翻译中 (${done}/${total}) · ${clip.name}`;
         }
       },
-      sourceLang
+      sourceLang,
+      { cueMeta: rawCues, contextLines }
     );
 
     if (clip.needsRequeue) {
@@ -1202,10 +1242,18 @@ function renderChannelBadge(channelLabel) {
     return;
   }
   el.transChannelBadge.style.display = "inline-flex";
-  if (/MyMemory/i.test(label)) {
+  if (/MyMemory|回退/i.test(label)) {
     el.transChannelBadge.className = "trans-channel-badge is-warn";
-    el.transChannelBadge.textContent = "⚠️ MyMemory 备用（未连通 Google，建议开代理）";
-    el.transChannelBadge.title = "当前网络无法直连 Google 翻译，已临时切至免费备选通道，结果不写入长期缓存";
+    el.transChannelBadge.textContent = /回退/.test(label)
+      ? `⚠️ ${label}（AI 请求异常）`
+      : "⚠️ MyMemory 备用（未连通 Google，建议开代理）";
+    el.transChannelBadge.title = /回退/.test(label)
+      ? "AI 精翻本次请求未成功，已自动无缝回退到免费 Google 跨句合译通道；请打开「✨ AI精翻」检查 Key 或网络"
+      : "当前网络无法直连 Google 翻译，已临时切至免费备选通道，结果不写入长期缓存";
+  } else if (/AI精翻/.test(label)) {
+    el.transChannelBadge.className = "trans-channel-badge is-ai";
+    el.transChannelBadge.textContent = label;
+    el.transChannelBadge.title = `当前使用大模型上下文精翻：${label}`;
   } else {
     el.transChannelBadge.className = "trans-channel-badge is-ok";
     el.transChannelBadge.textContent = `🟢 ${label}`;
@@ -3874,6 +3922,134 @@ function bindEvents() {
 
   el.btnPreloadModel.addEventListener("click", preloadModel);
 
+  const updateLlmButtonUi = () => {
+    if (!el.btnLlmSettings) return;
+    const cfg = getLlmConfig();
+    const active = isLlmActive(cfg);
+    if (active) {
+      const shortM = cfg.model.split("/").pop();
+      el.btnLlmSettings.textContent = `✨ AI精翻: ${shortM}`;
+      el.btnLlmSettings.classList.add("btn-active");
+    } else {
+      el.btnLlmSettings.textContent = "✨ AI精翻: 关";
+      el.btnLlmSettings.classList.remove("btn-active");
+    }
+  };
+
+  const openLlmModal = () => {
+    if (!el.llmModal) return;
+    const cfg = getLlmConfig();
+    el.chkLlmEnabled.checked = cfg.enabled;
+    el.selLlmProvider.value = cfg.provider || "deepseek";
+    el.inpLlmUrl.value = cfg.apiUrl || "";
+    el.inpLlmModel.value = cfg.model || "";
+    el.inpLlmKey.value = cfg.apiKey || "";
+    el.inpLlmKey.type = "password";
+    el.btnToggleLlmKeyVis.textContent = "显示";
+    el.inpLlmGlossary.value = cfg.glossary || "";
+    el.inpLlmStyle.value = cfg.styleHint || "";
+    el.llmTestResult.style.display = "none";
+    el.llmTestResult.textContent = "";
+    el.llmTestResult.className = "llm-test-box";
+    el.llmModal.classList.add("show");
+  };
+
+  if (el.btnLlmSettings) {
+    el.btnLlmSettings.addEventListener("click", openLlmModal);
+  }
+  if (el.btnCloseLlmModal) {
+    el.btnCloseLlmModal.addEventListener("click", () => el.llmModal.classList.remove("show"));
+  }
+  if (el.llmModal) {
+    el.llmModal.addEventListener("click", (e) => {
+      if (e.target === el.llmModal) el.llmModal.classList.remove("show");
+    });
+  }
+  if (el.selLlmProvider) {
+    el.selLlmProvider.addEventListener("change", () => {
+      const preset = LLM_PRESETS[el.selLlmProvider.value];
+      if (preset && el.selLlmProvider.value !== "custom") {
+        el.inpLlmUrl.value = preset.apiUrl;
+        el.inpLlmModel.value = preset.model;
+      }
+    });
+  }
+  if (el.btnToggleLlmKeyVis) {
+    el.btnToggleLlmKeyVis.addEventListener("click", () => {
+      const show = el.inpLlmKey.type === "password";
+      el.inpLlmKey.type = show ? "text" : "password";
+      el.btnToggleLlmKeyVis.textContent = show ? "隐藏" : "显示";
+    });
+  }
+  if (el.btnClearLlmKey) {
+    el.btnClearLlmKey.addEventListener("click", () => {
+      el.inpLlmKey.value = "";
+      el.chkLlmEnabled.checked = false;
+      saveLlmConfig({ apiKey: "", enabled: false });
+      updateLlmButtonUi();
+      el.llmTestResult.style.display = "none";
+      showToast("已清空本地 AI Key 并切回免费 Google 跨句合译");
+    });
+  }
+  if (el.btnTestLlm) {
+    el.btnTestLlm.addEventListener("click", async () => {
+      el.btnTestLlm.disabled = true;
+      el.btnTestLlm.textContent = "测试中...";
+      el.llmTestResult.style.display = "block";
+      el.llmTestResult.className = "llm-test-box";
+      el.llmTestResult.textContent = "正在发送 2 句短剧测试台词到所选模型...";
+      const res = await testLlmConnection({
+        provider: el.selLlmProvider.value,
+        apiUrl: el.inpLlmUrl.value,
+        model: el.inpLlmModel.value,
+        apiKey: el.inpLlmKey.value,
+        glossary: el.inpLlmGlossary.value,
+        styleHint: el.inpLlmStyle.value
+      });
+      el.btnTestLlm.disabled = false;
+      el.btnTestLlm.textContent = "🔌 测试连通";
+      if (res.ok) {
+        el.llmTestResult.className = "llm-test-box is-ok";
+        el.llmTestResult.innerHTML = `✅ 连通成功（耗时 ${res.latencyMs}ms）<br />• 西语测试：「${escapeHtml(
+          res.samples[0]
+        )}」<br />• 英语测试：「${escapeHtml(res.samples[1])}」`;
+      } else {
+        el.llmTestResult.className = "llm-test-box is-err";
+        el.llmTestResult.textContent = `❌ 连通失败：${res.error}（请核对接口地址、模型名、API Key 或跨域支持）`;
+      }
+    });
+  }
+  if (el.btnSaveLlmModal) {
+    el.btnSaveLlmModal.addEventListener("click", () => {
+      const wantEnable = el.chkLlmEnabled.checked;
+      const key = el.inpLlmKey.value.trim();
+      if (wantEnable && !key) {
+        el.llmTestResult.style.display = "block";
+        el.llmTestResult.className = "llm-test-box is-err";
+        el.llmTestResult.textContent = "⚠️ 启用 AI 精翻需要先填写 API Key；如暂不使用，请取消上方勾选再保存。";
+        return;
+      }
+      const saved = saveLlmConfig({
+        enabled: wantEnable,
+        provider: el.selLlmProvider.value,
+        apiUrl: el.inpLlmUrl.value,
+        model: el.inpLlmModel.value,
+        apiKey: key,
+        glossary: el.inpLlmGlossary.value,
+        styleHint: el.inpLlmStyle.value
+      });
+      updateLlmButtonUi();
+      el.llmModal.classList.remove("show");
+      showToast(
+        isLlmActive(saved)
+          ? `✨ AI 精翻已启用 (${saved.model})！新集自动生效，当前集点「重译当前段 / 重译本集」即可重译`
+          : "已保存设置（当前使用免费 Google 跨句合译通道）",
+        3800
+      );
+    });
+  }
+  el._updateLlmButtonUi = updateLlmButtonUi;
+
   el.btnRetranslateClip.addEventListener("click", () => {
     retranslateSingleClip(getActiveEpisode(), getActiveClip());
   });
@@ -4274,6 +4450,7 @@ function init() {
   updateHistoryUI();
   bindDragAndDrop();
   bindEvents();
+  if (typeof el._updateLlmButtonUi === "function") el._updateLlmButtonUi();
   requestAnimationFrame(tickLoop);
 }
 

@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=21" />
+  <link rel="stylesheet" href="./styles.css?v=22" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -81,6 +81,7 @@
       </label>
 
       <button class="btn btn-sm" id="btnPreloadModel" title="提前将浏览器本地 Whisper 模型缓存到本机">预加载 AI</button>
+      <button class="btn btn-sm" id="btnLlmSettings" title="可选配置 AI 大模型上下文短剧精翻（DeepSeek / Gemini / 硅基流动 / 豆包 / OpenAI 等），未配置时默认免费 Google 跨句合译">✨ AI精翻: 关</button>
 
       <div class="ai-pill-wrap" title="浏览器本地 AI 引擎状态（模型缓存在本地，无需后台服务器）">
         <span class="ai-status-text" id="aiStatusPill">AI 待命</span>
@@ -411,8 +412,78 @@
     </div>
   </div>
 
+  <!-- AI LLM Translation Settings Modal -->
+  <div class="modal-backdrop" id="llmModal">
+    <div class="modal-card modal-wide">
+      <h3>✨ AI 大模型短剧精翻设置（可选）</h3>
+      <div style="font-size:12.5px; color:var(--muted); line-height:1.55;">
+        未开启或未填 Key 时，默认继续使用<b>完全免费的 Google 跨句合译通道</b>。<br />
+        开启后会把整段上下文交给大模型按短剧口语精翻，并自动结合上下文纠正 <code>Whisper Base</code> 听写小瑕疵；<b>API Key 仅保存在你自己当前浏览器本地</b>。
+      </div>
+
+      <div class="llm-form-row" style="margin-top:10px;">
+        <label class="chk" style="font-weight:700; color:var(--text);">
+          <input type="checkbox" id="chkLlmEnabled" /> 启用 AI 大模型上下文短剧精翻（失败自动回退 Google）
+        </label>
+      </div>
+
+      <div class="llm-form-row">
+        <label class="llm-label" for="selLlmProvider">服务商预设</label>
+        <select id="selLlmProvider" class="llm-input">
+          <option value="deepseek">DeepSeek 官方（高性价比推荐）</option>
+          <option value="gemini">Google Gemini（有免费额度）</option>
+          <option value="siliconflow">硅基流动 SiliconFlow（国内直连）</option>
+          <option value="doubao">火山方舟 / 豆包（国内直连）</option>
+          <option value="openai">OpenAI 官方</option>
+          <option value="custom">自定义 OpenAI 兼容接口</option>
+        </select>
+      </div>
+
+      <div class="llm-form-row">
+        <label class="llm-label" for="inpLlmUrl">接口地址 (Endpoint)</label>
+        <input type="text" id="inpLlmUrl" class="llm-input" placeholder="例如 https://api.deepseek.com/chat/completions" />
+      </div>
+
+      <div class="llm-form-row">
+        <label class="llm-label" for="inpLlmModel">模型名称 (Model)</label>
+        <input type="text" id="inpLlmModel" class="llm-input" placeholder="例如 deepseek-chat / gemini-2.5-flash" />
+      </div>
+
+      <div class="llm-form-row">
+        <label class="llm-label" for="inpLlmKey">API Key</label>
+        <div class="llm-key-wrap">
+          <input type="password" id="inpLlmKey" class="llm-input" placeholder="仅存于当前浏览器 localStorage，绝不上传其他服务器" autocomplete="off" />
+          <button class="btn btn-xs" type="button" id="btnToggleLlmKeyVis">显示</button>
+        </div>
+      </div>
+
+      <div class="llm-form-row">
+        <label class="llm-label" for="inpLlmGlossary">本剧人名 / 固定称谓表（可选，每行一条）</label>
+        <textarea id="inpLlmGlossary" class="llm-input" rows="3" placeholder="例如：&#10;Carlos=卡洛斯&#10;Señor=少爷&#10;Elena=艾琳娜"></textarea>
+      </div>
+
+      <div class="llm-form-row">
+        <label class="llm-label" for="inpLlmStyle">台词口吻要求（可选）</label>
+        <input type="text" id="inpLlmStyle" class="llm-input" placeholder="例如：霸总短剧口吻，干脆利落，别书面化" />
+      </div>
+
+      <div id="llmTestResult" class="llm-test-box" style="display:none;"></div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:14px; flex-wrap:wrap;">
+        <div style="display:flex; gap:8px; align-items:center;">
+          <button class="btn btn-sm" type="button" id="btnTestLlm">🔌 测试连通</button>
+          <button class="btn btn-red btn-sm" type="button" id="btnClearLlmKey">清空 Key</button>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <button class="btn btn-sm" type="button" id="btnCloseLlmModal">关闭</button>
+          <button class="btn btn-primary btn-sm" type="button" id="btnSaveLlmModal">保存并生效</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=21"></script>
+  <script type="module" src="./js/app.js?v=22"></script>
 </body>
 </html>
