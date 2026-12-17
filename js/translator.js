@@ -1,3 +1,5 @@
+import { alignCuesWithBilingualScript } from "./script-matcher.js?v=24";
+
 const CACHE_KEY = "drama_pure_trans_cache_v4";
 const LLM_CONFIG_KEY = "drama_cloud_llm_config_v1";
 const CONCURRENCY = 2;
@@ -59,7 +61,9 @@ let lastTranslateStats = {
   translated: 0,
   failed: 0,
   activeChannel: "",
-  llmFallbackError: ""
+  llmFallbackError: "",
+  scriptMatched: 0,
+  scriptMatches: []
 };
 
 export function resetChannelHealth() {
@@ -765,7 +769,14 @@ function getTargetLangDisplayName(targetLang) {
   }
 }
 
-async function translateBatchViaLlm(batchLines, targetLang, sourceLang, contextLines = [], cfg = getLlmConfig()) {
+async function translateBatchViaLlm(
+  batchLines,
+  targetLang,
+  sourceLang,
+  contextLines = [],
+  cfg = getLlmConfig(),
+  scriptReferencePairs = []
+) {
   const endpoint = normalizeLlmApiUrl(cfg.apiUrl);
   if (!endpoint || !cfg.apiKey || !cfg.model) {
     throw new Error("AI 接口地址、模型或 API Key 未填写完整");
@@ -778,6 +789,10 @@ async function translateBatchViaLlm(batchLines, targetLang, sourceLang, contextL
     ? `\nMandatory Character/Term Glossary (strictly follow):\n${cfg.glossary.trim()}`
     : "";
   const styleBlock = cfg.styleHint?.trim() ? `\nExtra Style Preference: ${cfg.styleHint.trim()}` : "";
+  const hasScriptRef = Array.isArray(scriptReferencePairs) && scriptReferencePairs.length > 0;
+  const scriptRule = hasScriptRef
+    ? `\n6. Official bilingual script reference lines (script_reference) are provided for this episode. If a spoken line matches or is a slight Whisper typo / sub-clause of a script_reference line, adopt the exact wording, character names, and tone of the script's official Chinese line. However, if the actor clearly spoke different words than the script, translate what was ACTUALLY spoken faithfully without hiding the mistake.`
+    : "";
 
   const systemPrompt = [
     `You are an elite short-drama subtitle translator translating spoken dialogue into natural, punchy ${targetName}.`,
@@ -786,7 +801,7 @@ async function translateBatchViaLlm(batchLines, targetLang, sourceLang, contextL
     `2. The source text comes from Whisper ASR and may have minor homophone typos or split clauses. Use the full context (including read-only context_before) to infer the true spoken meaning cleanly.`,
     `3. Preserve strict 1-to-1 line count: return EXACTLY one translated string for each input id (0..${batchLines.length - 1}). If a sentence spans two adjacent lines, split the natural translation smoothly across those two IDs.`,
     `4. Do NOT output explanations or source text unless it is an acronym/brand name.`,
-    `5. Output pure JSON only: {"items":[{"id":0,"t":"..."}]}.${glossaryBlock}${styleBlock}`
+    `5. Output pure JSON only: {"items":[{"id":0,"t":"..."}]}.${scriptRule}${glossaryBlock}${styleBlock}`
   ].join("\n");
 
   const payloadBody = {
@@ -794,6 +809,12 @@ async function translateBatchViaLlm(batchLines, targetLang, sourceLang, contextL
   };
   if (Array.isArray(contextLines) && contextLines.length > 0) {
     payloadBody.context_before = contextLines.slice(-2);
+  }
+  if (hasScriptRef) {
+    payloadBody.script_reference = scriptReferencePairs.slice(0, 25).map((p) => ({
+      orig: p.orig,
+      zh: p.zh
+    }));
   }
 
   const data = await fetchJsonWithTimeout(
@@ -885,7 +906,15 @@ export async function translateLines(
 ) {
   const total = lines.length;
   const results = new Array(total).fill("");
-  lastTranslateStats = { total, translated: 0, failed: 0, activeChannel: "", llmFallbackError: "" };
+  lastTranslateStats = {
+    total,
+    translated: 0,
+    failed: 0,
+    activeChannel: "",
+    llmFallbackError: "",
+    scriptMatched: 0,
+    scriptMatches: new Array(total).fill(null)
+  };
   if (total === 0) return results;
 
   const normSl = normalizeSourceLang(sourceLang);
@@ -909,17 +938,34 @@ export async function translateLines(
     if (onProgress) onProgress(completed, total);
   };
 
+  // Pass 0: Bilingual script alignment (works 100% free & offline when target is Chinese)
+  const targetBase = String(targetLang || "zh-CN").split(/[-_]/)[0].toLowerCase();
+  const scriptPairs = Array.isArray(options?.scriptPairs) ? options.scriptPairs : [];
+  if (scriptPairs.length > 0 && targetBase === "zh") {
+    const matches = alignCuesWithBilingualScript(normOrigs, scriptPairs, options?.cueMeta || null);
+    lastTranslateStats.scriptMatches = matches;
+    for (let i = 0; i < total; i++) {
+      const m = matches[i];
+      if (m && m.status === "matched" && m.zh) {
+        lastTranslateStats.scriptMatched++;
+        reportDone(i, polishDramaChinese(m.zh, targetLang), true, "📖 剧本原句");
+      }
+    }
+  }
+
   const llmCfg = getLlmConfig();
   const useLlm = isLlmActive(llmCfg);
+  const scriptHash = scriptPairs.length > 0 ? hashStr(scriptPairs.map((p) => p.id).join(",")) : "0";
   const llmNs = useLlm
-    ? `llm:${llmCfg.model}:${hashStr(`${llmCfg.glossary || ""}|${llmCfg.styleHint || ""}`)}`
+    ? `llm:${llmCfg.model}:${hashStr(`${llmCfg.glossary || ""}|${llmCfg.styleHint || ""}|${scriptHash}`)}`
     : "";
   const freeNs = "free";
   const cache = loadCache();
 
-  // Pass 1: resolve skips & cache hits
+  // Pass 1: resolve skips & cache hits for cues not directly satisfied by bilingual script
   const pendingIndices = [];
   for (let i = 0; i < total; i++) {
+    if (doneFlags[i]) continue;
     const norm = normOrigs[i];
     if (shouldSkipTranslate(norm, targetLang, normSl)) {
       reportDone(i, norm, true, "skip");
@@ -958,7 +1004,14 @@ export async function translateLines(
       }
 
       try {
-        const trBatch = await translateBatchViaLlm(batchOrigs, targetLang, normSl, ctxLines, llmCfg);
+        const trBatch = await translateBatchViaLlm(
+          batchOrigs,
+          targetLang,
+          normSl,
+          ctxLines,
+          llmCfg,
+          targetBase === "zh" ? scriptPairs : []
+        );
         for (let b = 0; b < batchIndices.length; b++) {
           const origIdx = batchIndices[b];
           const trText = trBatch[b];
@@ -1045,6 +1098,16 @@ export async function translateLines(
       workers.push(freeWorker());
     }
     await Promise.all(workers);
+  }
+
+  if (lastTranslateStats.scriptMatched > 0) {
+    if (lastTranslateStats.scriptMatched >= total) {
+      lastTranslateStats.activeChannel = "📖 剧本原句";
+    } else if (lastTranslateStats.activeChannel && lastTranslateStats.activeChannel !== "📖 剧本原句") {
+      lastTranslateStats.activeChannel = `📖 剧本(${lastTranslateStats.scriptMatched}/${total}) + ${lastTranslateStats.activeChannel}`;
+    } else {
+      lastTranslateStats.activeChannel = `📖 剧本(${lastTranslateStats.scriptMatched}/${total})`;
+    }
   }
 
   saveCache();

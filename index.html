@@ -6,12 +6,13 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=23" />
+  <link rel="stylesheet" href="./styles.css?v=24" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
   <input type="file" id="inputFiles" accept="video/*,.mp4,.mkv,.mov,.avi,.wmv,.flv,.webm,.m4v,.srt,.vtt" multiple style="display:none" />
   <input type="file" id="inputAppendClips" accept="video/*,.mp4,.mkv,.mov,.avi,.wmv,.flv,.webm,.m4v,.srt,.vtt" multiple style="display:none" />
+  <input type="file" id="inputScriptFile" accept=".docx,.txt,.md" style="display:none" />
 
   <div class="drop-overlay" id="dropOverlay">
     <div class="drop-overlay-box">
@@ -82,6 +83,7 @@
 
       <button class="btn btn-sm" id="btnPreloadModel" title="提前将浏览器本地 Whisper 模型缓存到本机">预加载 AI</button>
       <button class="btn btn-sm" id="btnLlmSettings" title="可选配置 AI 大模型上下文短剧精翻（DeepSeek / Gemini / 硅基流动 / 豆包 / OpenAI 等），未配置时默认免费 Google 跨句合译">✨ AI精翻: 关</button>
+      <button class="btn btn-sm" id="btnScriptCompare" title="导入双语剧本 (.docx / .txt) 自动按集对照：人物按剧本念直接采用原版地道中文，念错或漏句自动标黄提醒（纯浏览器本地解析，免费可用）">📖 双语剧本</button>
 
       <div class="ai-pill-wrap" title="浏览器本地 AI 引擎状态（模型缓存在本地，无需后台服务器）">
         <span class="ai-status-text" id="aiStatusPill">AI 待命</span>
@@ -482,8 +484,27 @@
     </div>
   </div>
 
+  <!-- Bilingual Script Comparison & Missing-Line Audit Modal -->
+  <div class="modal-backdrop" id="scriptModal">
+    <div class="modal-card modal-wide">
+      <h3>📖 双语剧本对照与漏句核查</h3>
+      <div id="scriptModalSummary" style="font-size:12.5px; color:var(--muted); line-height:1.55;">
+        支持导入 <code>.docx</code> 或 <code>.txt</code> 中西/中英双语剧本（纯本地解析，不上传）。<br />
+        导入后：视频台词与本集剧本高度吻合时<b>直接采用剧本原版中文</b>（零机翻味）；若 AI 视频念错/乱编，会<b>如实翻译并标黄提醒「⚠️ 偏离」</b>，并列出本集疑似漏念的台词。
+      </div>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:10px;">
+        <button class="btn btn-primary btn-sm" type="button" id="btnPickScriptFile">📂 导入/更换双语剧本 (.docx/.txt)</button>
+        <button class="btn btn-green btn-sm" type="button" id="btnApplyScriptToEp" style="display:none;" title="保留当前已听写的外文原文，立刻用双语剧本重新对齐并刷新本集中文字幕（秒完成）">↻ 用剧本秒刷本集字幕</button>
+        <div class="spacer"></div>
+        <button class="btn btn-red btn-sm" type="button" id="btnClearScript" style="display:none;">清除剧本</button>
+        <button class="btn btn-sm" type="button" id="btnCloseScriptModal">关闭</button>
+      </div>
+      <div class="script-list" id="scriptModalList"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=23"></script>
+  <script type="module" src="./js/app.js?v=24"></script>
 </body>
 </html>

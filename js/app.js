@@ -1,5 +1,10 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=23";
-import { pickNextTranslationTask } from "./translation-queue.js?v=23";
+import { extractAudio16kMono } from "./audio-extractor.js?v=24";
+import { pickNextTranslationTask } from "./translation-queue.js?v=24";
+import {
+  extractTextFromDocxArrayBuffer,
+  parseBilingualScriptText,
+  extractEpisodeNumber
+} from "./script-matcher.js?v=24";
 import {
   translateLines,
   getLastTranslateStats,
@@ -11,7 +16,7 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=23";
+} from "./translator.js?v=24";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -39,6 +44,7 @@ import {
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
 const HISTORY_KEY = "drama_cloud_history_v1";
+const SCRIPT_KEY_PREFIX = "drama_cloud_script_v1_";
 const JY_ROOT_PATH_KEY = "drama_cloud_jy_root_path_v1";
 const THEMES = ["ocean", "matcha", "peach", "cocoa", "sakura", "lavender", "nordic", "cyber", "cinema", "forest"];
 
@@ -69,6 +75,7 @@ const el = {
   inputRootFolder: $("inputRootFolder"),
   inputFiles: $("inputFiles"),
   inputAppendClips: $("inputAppendClips"),
+  inputScriptFile: $("inputScriptFile"),
   dropOverlay: $("dropOverlay"),
   dropOverlayTitle: $("dropOverlayTitle"),
 
@@ -90,6 +97,7 @@ const el = {
   chkMirror: $("chkMirror"),
   btnPreloadModel: $("btnPreloadModel"),
   btnLlmSettings: $("btnLlmSettings"),
+  btnScriptCompare: $("btnScriptCompare"),
   aiStatusPill: $("aiStatusPill"),
   aiProgressBar: $("aiProgressBar"),
   aiProgressFill: $("aiProgressFill"),
@@ -227,6 +235,14 @@ const el = {
   btnCloseLlmModal: $("btnCloseLlmModal"),
   btnSaveLlmModal: $("btnSaveLlmModal"),
 
+  scriptModal: $("scriptModal"),
+  scriptModalSummary: $("scriptModalSummary"),
+  btnPickScriptFile: $("btnPickScriptFile"),
+  btnApplyScriptToEp: $("btnApplyScriptToEp"),
+  btnClearScript: $("btnClearScript"),
+  btnCloseScriptModal: $("btnCloseScriptModal"),
+  scriptModalList: $("scriptModalList"),
+
   toast: $("toast")
 };
 
@@ -288,7 +304,8 @@ const state = {
   jyWaitAbort: null,
   jySelectedEpNames: new Set(),
   jyTargetDramaId: "",
-  pendingHistoryResumeName: ""
+  pendingHistoryResumeName: "",
+  bilingualScript: null
 };
 
 const DEFAULT_EMPTY_TITLE = "丢入总文件夹，再把任意一集文件夹拖到播放框里";
@@ -729,7 +746,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=23", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=24", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1013,6 +1030,7 @@ async function processClip(
       }
     }
 
+    const scriptPairs = getScriptPairsForEpisode(ep);
     const translated = await translateLines(
       origLines,
       targetLang,
@@ -1022,7 +1040,7 @@ async function processClip(
         }
       },
       sourceLang,
-      { cueMeta: rawCues, contextLines }
+      { cueMeta: rawCues, contextLines, scriptPairs }
     );
 
     if (clip.needsRequeue) {
@@ -1036,6 +1054,7 @@ async function processClip(
     clip.cues = rawCues.map((c, idx) => {
       const tr = translated[idx] || "";
       const trOk = hasReadableTargetText(tr, c.text, targetLang);
+      const sm = Array.isArray(stats.scriptMatches) ? stats.scriptMatches[idx] || null : null;
       return {
         start: c.start,
         end: c.end,
@@ -1043,7 +1062,8 @@ async function processClip(
         endMs: Math.round(c.end * 1000),
         orig: c.text,
         tr: trOk ? tr : "",
-        trFailed: !trOk
+        trFailed: !trOk,
+        scriptMatch: sm
       };
     });
     clip.status = "done";
@@ -1250,10 +1270,12 @@ function renderChannelBadge(channelLabel) {
     el.transChannelBadge.title = /回退/.test(label)
       ? "AI 精翻本次请求未成功，已自动无缝回退到免费 Google 跨句合译通道；请打开「✨ AI精翻」检查 Key 或网络"
       : "当前网络无法直连 Google 翻译，已临时切至免费备选通道，结果不写入长期缓存";
-  } else if (/AI精翻/.test(label)) {
-    el.transChannelBadge.className = "trans-channel-badge is-ai";
+  } else if (/AI精翻|剧本/.test(label)) {
+    el.transChannelBadge.className = /AI精翻/.test(label)
+      ? "trans-channel-badge is-ai"
+      : "trans-channel-badge is-ok";
     el.transChannelBadge.textContent = label;
-    el.transChannelBadge.title = `当前使用大模型上下文精翻：${label}`;
+    el.transChannelBadge.title = `当前字幕来源通道：${label}`;
   } else {
     el.transChannelBadge.className = "trans-channel-badge is-ok";
     el.transChannelBadge.textContent = `🟢 ${label}`;
@@ -1359,6 +1381,215 @@ async function retranslateSingleClip(ep, clip) {
 
   showToast(`⚡ 优先重译片段「${clip.name}」（已暂停其他翻译，完成后自动继续）...`, 3200);
   ensureTranslationScheduler();
+}
+
+/* ---------------- Bilingual Script Comparison & Missing-Line Audit ---------------- */
+function getScriptStorageKey(dramaName = state.rootName) {
+  const keyName = String(dramaName || "").trim() || "__default";
+  return SCRIPT_KEY_PREFIX + keyName;
+}
+
+function updateScriptButtonUi() {
+  if (!el.btnScriptCompare) return;
+  const sc = state.bilingualScript;
+  if (sc && sc.totalEpisodes > 0) {
+    el.btnScriptCompare.textContent = `📖 剧本(${sc.totalEpisodes}集)`;
+    el.btnScriptCompare.classList.add("btn-active");
+    el.btnScriptCompare.title = `已载入《${sc.title}》（${sc.totalEpisodes} 集 / ${sc.totalPairs} 句对照）— 点击查看本集对照与漏句核查`;
+  } else {
+    el.btnScriptCompare.textContent = "📖 双语剧本";
+    el.btnScriptCompare.classList.remove("btn-active");
+    el.btnScriptCompare.title =
+      "导入双语剧本 (.docx / .txt) 自动按集对照：人物按剧本念直接采用原版地道中文，念错或漏句自动标黄提醒（纯浏览器本地解析，免费可用）";
+  }
+}
+
+function loadScriptForDrama(dramaName = state.rootName) {
+  state.bilingualScript = null;
+  try {
+    const raw =
+      localStorage.getItem(getScriptStorageKey(dramaName)) ||
+      (dramaName ? localStorage.getItem(getScriptStorageKey("")) : null);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.episodes && parsed.totalEpisodes > 0) {
+        state.bilingualScript = parsed;
+      }
+    }
+  } catch {
+    state.bilingualScript = null;
+  }
+  updateScriptButtonUi();
+}
+
+function saveScriptForDrama(parsedScript, dramaName = state.rootName) {
+  state.bilingualScript = parsedScript;
+  try {
+    localStorage.setItem(getScriptStorageKey(dramaName), JSON.stringify(parsedScript));
+    if (dramaName) {
+      localStorage.setItem(getScriptStorageKey(""), JSON.stringify(parsedScript));
+    }
+  } catch {
+    // Ignore localStorage quota overflow; keep in memory for current session
+  }
+  updateScriptButtonUi();
+}
+
+function clearScriptForCurrentDrama() {
+  state.bilingualScript = null;
+  try {
+    localStorage.removeItem(getScriptStorageKey(state.rootName));
+    localStorage.removeItem(getScriptStorageKey(""));
+  } catch {
+    // Ignore
+  }
+  updateScriptButtonUi();
+}
+
+function getScriptEpisodeObj(ep) {
+  const sc = state.bilingualScript;
+  if (!sc || !sc.episodes) return null;
+  if (ep) {
+    const epNum = extractEpisodeNumber(ep.name);
+    if (epNum !== null && sc.episodes[String(epNum)]) {
+      return sc.episodes[String(epNum)];
+    }
+  }
+  const keys = Object.keys(sc.episodes);
+  if (keys.length === 1) return sc.episodes[keys[0]];
+  return null;
+}
+
+function getScriptPairsForEpisode(ep) {
+  const epObj = getScriptEpisodeObj(ep);
+  return epObj && Array.isArray(epObj.pairs) ? epObj.pairs : [];
+}
+
+async function importBilingualScriptFile(file) {
+  if (!file) return;
+  try {
+    const name = file.name || "双语剧本";
+    let rawText = "";
+    if (/\.docx$/i.test(name)) {
+      const ab = await file.arrayBuffer();
+      rawText = await extractTextFromDocxArrayBuffer(ab);
+    } else {
+      rawText = await file.text();
+    }
+
+    const parsed = parseBilingualScriptText(rawText, name);
+    if (!parsed || parsed.totalPairs === 0) {
+      showToast("未在文件中识别出中/外双语对照台词，请确认文件包含中文与外语对白", 4200);
+      return;
+    }
+
+    saveScriptForDrama(parsed, state.rootName);
+    renderScriptModal();
+
+    const ep = getActiveEpisode();
+    if (ep && getScriptPairsForEpisode(ep).length > 0) {
+      const canRetranslateOnly = ep.clips.every((c) => c.status === "done" && Array.isArray(c.cues));
+      showToast(
+        `📖 已导入《${parsed.title}》（${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句），${
+          canRetranslateOnly ? "可在剧本弹窗点「秒刷本集字幕」立刻应用" : "翻译时将自动按集对照"
+        }`,
+        4500
+      );
+    } else {
+      showToast(`📖 已导入《${parsed.title}》（共 ${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句双语台词）`, 4200);
+    }
+  } catch (err) {
+    showToast(`剧本解析失败：${err?.message || err}`, 4200);
+  }
+}
+
+function renderScriptModal() {
+  if (!el.scriptModal || !el.scriptModalList || !el.scriptModalSummary) return;
+  const sc = state.bilingualScript;
+  const ep = getActiveEpisode();
+
+  if (!sc || sc.totalEpisodes === 0) {
+    el.scriptModalSummary.innerHTML =
+      "支持导入 <code>.docx</code> 或 <code>.txt</code> 中西/中英双语剧本（纯本地解析，不上传）。<br />导入后：视频台词与本集剧本高度吻合时<b>直接采用剧本原版中文</b>（零机翻味）；若 AI 视频念错/乱编，会<b>如实翻译并标黄提醒「⚠️ 偏离」</b>，并列出本集疑似漏念的台词。";
+    el.btnApplyScriptToEp.style.display = "none";
+    el.btnClearScript.style.display = "none";
+    el.scriptModalList.innerHTML =
+      '<div style="color:var(--muted); text-align:center; padding:18px 8px; font-size:12.5px;">尚未导入双语剧本（也可直接把 .docx 或 .txt 双语剧本拖进网页窗口）</div>';
+    return;
+  }
+
+  el.btnClearScript.style.display = "inline-flex";
+  const epScript = getScriptEpisodeObj(ep);
+  el.btnApplyScriptToEp.style.display = ep && epScript ? "inline-flex" : "none";
+
+  if (!ep) {
+    el.scriptModalSummary.innerHTML = `已载入 <b>《${escapeHtml(sc.title)}》</b>（共 <b>${sc.totalEpisodes} 集</b> · ${sc.totalPairs} 句双语对照）。请先在右侧点击任意一集开始审片，这里会自动展示当前集的剧本逐句核查。`;
+    el.scriptModalList.innerHTML = "";
+    return;
+  }
+
+  if (!epScript) {
+    const epNum = extractEpisodeNumber(ep.name);
+    el.scriptModalSummary.innerHTML = `已载入 <b>《${escapeHtml(sc.title)}》</b>（共 ${sc.totalEpisodes} 集），但未找到与当前集「${escapeHtml(
+      ep.name
+    )}」${epNum !== null ? `（识别为第 ${epNum} 集）` : ""}匹配的剧本分集。`;
+    el.scriptModalList.innerHTML = "";
+    return;
+  }
+
+  const matchedPairIds = new Set();
+  const matchedTurnIds = new Set();
+  for (const clip of ep.clips || []) {
+    for (const cue of clip.cues || []) {
+      const sm = cue.scriptMatch;
+      if (sm && (sm.status === "matched" || sm.status === "partial")) {
+        if (sm.scriptId) matchedPairIds.add(sm.scriptId);
+        if (Array.isArray(sm.scriptIds)) sm.scriptIds.forEach((id) => matchedPairIds.add(id));
+        if (sm.turnId) matchedTurnIds.add(sm.turnId);
+      }
+    }
+  }
+
+  const pairs = epScript.pairs || [];
+  let hitCount = 0;
+  for (const p of pairs) {
+    if (matchedPairIds.has(p.id)) hitCount++;
+  }
+  const missCount = Math.max(0, pairs.length - hitCount);
+  const epDoneClips = (ep.clips || []).filter((c) => c.status === "done").length;
+
+  el.scriptModalSummary.innerHTML = `已载入 <b>《${escapeHtml(sc.title)}》</b>（${sc.totalEpisodes} 集）· 当前对照：<b>${escapeHtml(
+    epScript.title
+  )}</b>（本集已识别 ${epDoneClips}/${ep.clips.length} 段 · 已念到 <b style="color:var(--green-text);">${hitCount}/${pairs.length}</b> 句${
+    epDoneClips > 0 && missCount > 0 ? ` · <b style="color:var(--amber-text);">待核查/未念到 ${missCount} 句</b>` : ""
+  }）`;
+
+  el.scriptModalList.innerHTML = "";
+  pairs.forEach((p, idx) => {
+    const hit = matchedPairIds.has(p.id);
+    const row = document.createElement("div");
+    row.className = "script-row " + (hit ? "is-hit" : epDoneClips > 0 ? "is-miss" : "");
+    const statusHtml = hit
+      ? '<span class="sub-script-tag is-matched">✓ 已念到</span>'
+      : epDoneClips > 0
+      ? '<span class="sub-script-tag is-deviated">⚠️ 未念到 / 疑似漏句</span>'
+      : '<span class="sub-script-tag">待核查</span>';
+    row.innerHTML = `
+      <div class="script-row-head">
+        <span>#${idx + 1}${p.speaker ? ` · <b>${escapeHtml(p.speaker)}</b>` : ""}</span>
+        ${statusHtml}
+      </div>
+      <div class="script-row-zh">${escapeHtml(p.zh)}</div>
+      <div class="script-row-orig">${escapeHtml(p.orig)}</div>
+    `;
+    el.scriptModalList.appendChild(row);
+  });
+}
+
+function openScriptModal() {
+  if (!el.scriptModal) return;
+  renderScriptModal();
+  el.scriptModal.classList.add("show");
 }
 
 /* ---------------- Loading Multiple Dramas & Workspace Switching ---------------- */
@@ -1524,6 +1755,7 @@ async function switchToDrama(dramaId, targetEpisodeName = "", { autoTranslate = 
   state.activeEpisodeId = next.activeEpisodeId || "";
   state.activeClipIndex = typeof next.activeClipIndex === "number" ? next.activeClipIndex : -1;
   state.blobUrls = next.blobUrls;
+  loadScriptForDrama(next.name);
 
   renderDramaBar();
   renderEpisodeFolders();
@@ -2219,10 +2451,29 @@ function renderSubRail() {
       const trTxt = c.tr || c.orig || "";
       const origHtml =
         c.orig && trTxt && c.orig !== trTxt ? `<div class="sub-rail-orig">${escapeHtml(c.orig)}</div>` : "";
+      const sm = c.scriptMatch;
+      let scriptTagHtml = "";
+      if (sm && sm.status === "matched") {
+        const tip = `直接采用双语剧本原版中文${sm.speaker ? `（${sm.speaker}）` : ""}｜匹配度 ${Math.round(
+          (sm.score || 0) * 100
+        )}%`;
+        scriptTagHtml = `<span class="sub-script-tag is-matched" title="${escapeHtml(tip)}">📖 剧本</span>`;
+      } else if (sm && sm.status === "deviated") {
+        const tip = sm.scriptZh
+          ? `视频实际发音与剧本有偏离（按实际语音如实翻译）｜最接近剧本：${sm.scriptZh} (${sm.scriptOrig})`
+          : "视频实际发音未在当前集剧本中匹配到（按实际语音如实翻译）";
+        scriptTagHtml = `<span class="sub-script-tag is-deviated" title="${escapeHtml(tip)}">⚠️ 偏离</span>`;
+      } else if (sm && sm.status === "partial" && sm.scriptZh) {
+        const tip = `部分匹配剧本（按实际语音翻译）｜参考剧本：${sm.scriptZh}`;
+        scriptTagHtml = `<span class="sub-script-tag is-partial" title="${escapeHtml(tip)}">≈ 局部</span>`;
+      }
       item.innerHTML = `
         <div class="sub-rail-meta">
           <span>▶ ${segTime}${totalTime}</span>
-          ${c.trFailed ? '<span style="color:var(--amber-text);">待重译</span>' : ""}
+          <span style="display:inline-flex; align-items:center; gap:4px;">
+            ${scriptTagHtml}
+            ${c.trFailed ? '<span style="color:var(--amber-text);">待重译</span>' : ""}
+          </span>
         </div>
         <div class="sub-rail-zh">${escapeHtml(trTxt)}</div>
         ${origHtml}
@@ -3752,6 +4003,15 @@ function bindDragAndDrop() {
     el.dropOverlay.classList.remove("show");
 
     const droppedOnPlayer = Boolean(e.target && el.videoWrap.contains(e.target));
+    const dtFiles = Array.from(e.dataTransfer?.files || []);
+    if (
+      dtFiles.length === 1 &&
+      /\.(docx|txt|md)$/i.test(dtFiles[0].name || "") &&
+      !dtFiles[0].type?.startsWith("video/")
+    ) {
+      await importBilingualScriptFile(dtFiles[0]);
+      return;
+    }
     const dramas = await parseDroppedItemsMulti(e.dataTransfer);
     const isSingleEp = dramas.length === 1 && dramas[0].episodes.length === 1;
     await addOrUpdateDramas(dramas, {
@@ -4049,6 +4309,56 @@ function bindEvents() {
     });
   }
   el._updateLlmButtonUi = updateLlmButtonUi;
+
+  if (el.btnScriptCompare) {
+    el.btnScriptCompare.addEventListener("click", openScriptModal);
+  }
+  if (el.btnPickScriptFile) {
+    el.btnPickScriptFile.addEventListener("click", () => {
+      el.inputScriptFile.value = "";
+      el.inputScriptFile.click();
+    });
+  }
+  if (el.inputScriptFile) {
+    el.inputScriptFile.addEventListener("change", async () => {
+      const f = el.inputScriptFile.files && el.inputScriptFile.files[0];
+      el.inputScriptFile.value = "";
+      if (f) await importBilingualScriptFile(f);
+    });
+  }
+  if (el.btnApplyScriptToEp) {
+    el.btnApplyScriptToEp.addEventListener("click", () => {
+      const ep = getActiveEpisode();
+      if (!ep) {
+        showToast("请先点击并载入一集视频");
+        return;
+      }
+      el.scriptModal.classList.remove("show");
+      const canRetranslateOnly = ep.clips.every((c) => c.status === "done" && Array.isArray(c.cues));
+      showToast(
+        canRetranslateOnly
+          ? `📖 正在用双语剧本秒刷「${ep.name}」字幕...`
+          : `📖 正在结合双语剧本识别并翻译「${ep.name}」...`,
+        3200
+      );
+      queueEpisodeRetranslate(ep, { retranslateOnly: canRetranslateOnly, forceReset: true, setAnchor: true });
+    });
+  }
+  if (el.btnClearScript) {
+    el.btnClearScript.addEventListener("click", () => {
+      clearScriptForCurrentDrama();
+      renderScriptModal();
+      showToast("已清除当前剧的双语剧本对照");
+    });
+  }
+  if (el.btnCloseScriptModal) {
+    el.btnCloseScriptModal.addEventListener("click", () => el.scriptModal.classList.remove("show"));
+  }
+  if (el.scriptModal) {
+    el.scriptModal.addEventListener("click", (e) => {
+      if (e.target === el.scriptModal) el.scriptModal.classList.remove("show");
+    });
+  }
 
   el.btnRetranslateClip.addEventListener("click", () => {
     retranslateSingleClip(getActiveEpisode(), getActiveClip());
@@ -4451,6 +4761,7 @@ function init() {
   bindDragAndDrop();
   bindEvents();
   if (typeof el._updateLlmButtonUi === "function") el._updateLlmButtonUi();
+  loadScriptForDrama(state.rootName || "");
   requestAnimationFrame(tickLoop);
 }
 
