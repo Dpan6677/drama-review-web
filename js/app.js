@@ -1,10 +1,10 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=24";
-import { pickNextTranslationTask } from "./translation-queue.js?v=24";
+import { extractAudio16kMono } from "./audio-extractor.js?v=25";
+import { pickNextTranslationTask } from "./translation-queue.js?v=25";
 import {
   extractTextFromDocxArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber
-} from "./script-matcher.js?v=24";
+} from "./script-matcher.js?v=25";
 import {
   translateLines,
   getLastTranslateStats,
@@ -16,7 +16,7 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=24";
+} from "./translator.js?v=25";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -305,7 +305,9 @@ const state = {
   jySelectedEpNames: new Set(),
   jyTargetDramaId: "",
   pendingHistoryResumeName: "",
-  bilingualScript: null
+  bilingualScript: null,
+  scriptsByDrama: new Map(),
+  lastImportedScript: null
 };
 
 const DEFAULT_EMPTY_TITLE = "丢入总文件夹，再把任意一集文件夹拖到播放框里";
@@ -746,7 +748,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=24", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=25", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1405,7 +1407,14 @@ function updateScriptButtonUi() {
 }
 
 function loadScriptForDrama(dramaName = state.rootName) {
-  state.bilingualScript = null;
+  const keyName = String(dramaName || "").trim() || "__default";
+  if (state.scriptsByDrama.has(keyName)) {
+    state.bilingualScript = state.scriptsByDrama.get(keyName);
+    updateScriptButtonUi();
+    return;
+  }
+
+  let loaded = null;
   try {
     const raw =
       localStorage.getItem(getScriptStorageKey(dramaName)) ||
@@ -1413,30 +1422,48 @@ function loadScriptForDrama(dramaName = state.rootName) {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && parsed.episodes && parsed.totalEpisodes > 0) {
-        state.bilingualScript = parsed;
+        loaded = parsed;
       }
     }
   } catch {
-    state.bilingualScript = null;
+    loaded = null;
+  }
+
+  // Fallback to in-memory script imported before loading the drama folder (even if localStorage quota is full)
+  if (!loaded && state.lastImportedScript) {
+    loaded = state.lastImportedScript;
+  }
+
+  state.bilingualScript = loaded;
+  if (loaded) {
+    state.scriptsByDrama.set(keyName, loaded);
   }
   updateScriptButtonUi();
 }
 
 function saveScriptForDrama(parsedScript, dramaName = state.rootName) {
+  const keyName = String(dramaName || "").trim() || "__default";
   state.bilingualScript = parsedScript;
+  state.lastImportedScript = parsedScript;
+  state.scriptsByDrama.set(keyName, parsedScript);
+  state.scriptsByDrama.set("__default", parsedScript);
   try {
     localStorage.setItem(getScriptStorageKey(dramaName), JSON.stringify(parsedScript));
     if (dramaName) {
       localStorage.setItem(getScriptStorageKey(""), JSON.stringify(parsedScript));
     }
   } catch {
-    // Ignore localStorage quota overflow; keep in memory for current session
+    // Ignore localStorage quota overflow; kept safely in state.scriptsByDrama for this session
   }
   updateScriptButtonUi();
 }
 
 function clearScriptForCurrentDrama() {
+  const keyName = String(state.rootName || "").trim() || "__default";
   state.bilingualScript = null;
+  state.lastImportedScript = null;
+  state.scriptsByDrama.delete(keyName);
+  state.scriptsByDrama.delete("__default");
   try {
     localStorage.removeItem(getScriptStorageKey(state.rootName));
     localStorage.removeItem(getScriptStorageKey(""));
@@ -1450,7 +1477,16 @@ function getScriptEpisodeObj(ep) {
   const sc = state.bilingualScript;
   if (!sc || !sc.episodes) return null;
   if (ep) {
-    const epNum = extractEpisodeNumber(ep.name);
+    let epNum = extractEpisodeNumber(ep.name);
+    if (epNum === null && Array.isArray(ep.clips) && ep.clips.length > 0) {
+      for (const c of ep.clips) {
+        const fromClip = extractEpisodeNumber(c.name);
+        if (fromClip !== null) {
+          epNum = fromClip;
+          break;
+        }
+      }
+    }
     if (epNum !== null && sc.episodes[String(epNum)]) {
       return sc.episodes[String(epNum)];
     }
@@ -1487,14 +1523,26 @@ async function importBilingualScriptFile(file) {
     renderScriptModal();
 
     const ep = getActiveEpisode();
-    if (ep && getScriptPairsForEpisode(ep).length > 0) {
+    const matchedPairs = ep ? getScriptPairsForEpisode(ep) : [];
+    if (ep && matchedPairs.length > 0) {
+      const hasDoneCues = ep.clips.some((c) => c.status === "done" && Array.isArray(c.cues) && c.cues.length > 0);
       const canRetranslateOnly = ep.clips.every((c) => c.status === "done" && Array.isArray(c.cues));
-      showToast(
-        `📖 已导入《${parsed.title}》（${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句），${
-          canRetranslateOnly ? "可在剧本弹窗点「秒刷本集字幕」立刻应用" : "翻译时将自动按集对照"
-        }`,
-        4500
-      );
+      if (hasDoneCues) {
+        showToast(
+          `📖 已导入《${parsed.title}》（${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句），正在自动按剧本刷新「${ep.name}」字幕...`,
+          4200
+        );
+        queueEpisodeRetranslate(ep, {
+          retranslateOnly: canRetranslateOnly,
+          forceReset: true,
+          setAnchor: true
+        });
+      } else {
+        showToast(
+          `📖 已导入《${parsed.title}》（${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句），已匹配「${ep.name}」（${matchedPairs.length} 句），翻译时将自动套用剧本原句`,
+          4500
+        );
+      }
     } else {
       showToast(`📖 已导入《${parsed.title}》（共 ${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句双语台词）`, 4200);
     }

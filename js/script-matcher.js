@@ -173,7 +173,55 @@ function isChineseDominant(s) {
 function isForeignDominant(s) {
   const hz = countHanzi(s);
   const lat = countLatinLetters(s);
-  return lat >= 3 && hz <= 2;
+  if (lat < 3 || hz > 2) return false;
+  const words = (String(s || "").match(/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/g) || []).length;
+  return words >= 2 || lat >= 6 || /[¡¿]/.test(s);
+}
+
+/**
+ * Detect same-line bilingual dialogue formats:
+ *  - Format D1: "角色（动作）：中文台词（Foreign dialogue）" / "中文台词 (Foreign dialogue)"
+ *  - Format D2: "角色（动作）：{Foreign dialogue}（中文台词）" / "Foreign dialogue（中文台词）"
+ */
+function parseSameLineBilingualDialogue(line) {
+  const s = String(line || "").trim();
+  if (!s || isIgnorableMetaLine(s)) return null;
+
+  let speaker = "";
+  let body = s;
+  const inl = parseInlineSpeakerDialogue(s);
+  if (inl) {
+    speaker = inl.speaker;
+    body = inl.text;
+  }
+
+  // Case D2: "{...}（...）" or "{...}(...)"
+  const braceMatch = body.match(/^\{([^}]+)\}\s*[（(]([^）)]+)[）)]\s*$/);
+  if (braceMatch) {
+    const left = braceMatch[1].trim();
+    const right = braceMatch[2].trim();
+    if (isForeignDominant(left) && isChineseDominant(right)) {
+      return { speaker, orig: left, zh: right };
+    }
+    if (isChineseDominant(left) && isForeignDominant(right)) {
+      return { speaker, zh: left, orig: right };
+    }
+  }
+
+  // Case D1: "中文台词（Foreign dialogue）" or "Foreign dialogue（中文台词）"
+  const tailParenMatch = body.match(/^(.+?)\s*[（(]([^（）()]+)[）)]\s*$/);
+  if (tailParenMatch) {
+    const left = tailParenMatch[1].trim();
+    const right = tailParenMatch[2].trim();
+    if (isChineseDominant(left) && isForeignDominant(right)) {
+      return { speaker, zh: left, orig: right };
+    }
+    if (isForeignDominant(left) && isChineseDominant(right)) {
+      return { speaker, orig: left, zh: right };
+    }
+  }
+
+  return null;
 }
 
 function isEpisodeHeaderLine(line) {
@@ -411,6 +459,17 @@ export function parseBilingualScriptText(rawText, fileName = "") {
       continue;
     }
 
+    // Format D: Same-line bilingual dialogue ("角色：中文（外语）" or "角色：{外语}（中文）")
+    const sameLine = parseSameLineBilingualDialogue(line);
+    if (sameLine) {
+      flushPendingPair();
+      pendingZh = null;
+      pendingForeign = null;
+      turnCounter++;
+      pushTurnPairs(currentEp, sameLine.speaker, sameLine.zh, sameLine.orig, turnCounter);
+      continue;
+    }
+
     // Format C: Tab or " | " or " => " separated bilingual row
     if (line.includes("\t") || /\s+\|\s+/.test(line) || /\s*=>\s*/.test(line)) {
       const cols = line
@@ -486,6 +545,14 @@ export function parseBilingualScriptText(rawText, fileName = "") {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       if (isIgnorableMetaLine(line)) continue;
+      const sameLine = parseSameLineBilingualDialogue(line);
+      if (sameLine) {
+        tc++;
+        pushTurnPairs(ep1, sameLine.speaker, sameLine.zh, sameLine.orig, tc);
+        pZh = null;
+        pFg = null;
+        continue;
+      }
       if (line.includes("\t")) {
         const cols = line.split("\t").map((c) => c.trim()).filter(Boolean);
         const z = cols.find((c) => isChineseDominant(c));
