@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=25" />
+  <link rel="stylesheet" href="./styles.css?v=26" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -91,6 +91,7 @@
       </div>
 
       <div class="spacer"></div>
+      <button class="btn btn-sm btn-active" id="btnToggleLayout" title="在「9:16 竖屏影院大窗」与「传统横屏布局」之间一键切换">📱 竖屏大窗</button>
       <select id="selTheme" title="切换界面视觉风格（共 10 款主题）">
         <option value="ocean" selected>🌊 深海流光</option>
         <option value="matcha">🍵 护眼抹茶</option>
@@ -171,60 +172,71 @@
           </div>
         </div>
 
-        <!-- Active episode clip sequence strip -->
-        <div class="clip-strip-bar" id="clipStripBar">
-          <button type="button" class="clip-scroll-btn" id="btnClipScrollLeft" title="向左滑动查看更多片段（也支持鼠标滚轮直接左右滑）" aria-label="向左滑动">◀</button>
-          <div class="clip-strip" id="clipStrip"></div>
-          <button type="button" class="clip-scroll-btn" id="btnClipScrollRight" title="向右滑动查看更多片段（也支持鼠标滚轮直接左右滑）" aria-label="向右滑动">▶</button>
-          <div class="clip-strip-tools" id="clipStripTools"></div>
-        </div>
-
-        <!-- Controls Strip -->
-        <div class="sub-controls">
-          <span class="episode-timeline-info" id="epTimelineInfo">未播放分集</span>
-          <div class="trans-progress" id="transProgress">就绪</div>
-          <span class="trans-channel-badge" id="transChannelBadge" style="display:none;"></span>
-
-          <div class="ctrl-group">
-            <span class="ctrl-label">字号</span>
-            <input type="range" id="rngFontSize" min="16" max="44" value="24" />
+        <!-- Stage Control Deck (Moves alongside 9:16 video in vertical mode) -->
+        <div class="stage-deck" id="stageDeck">
+          <!-- Active episode clip sequence strip -->
+          <div class="clip-strip-bar" id="clipStripBar">
+            <button type="button" class="clip-scroll-btn" id="btnClipScrollLeft" title="向左滑动查看更多片段（也支持鼠标滚轮直接左右滑）" aria-label="向左滑动">◀</button>
+            <div class="clip-strip" id="clipStrip"></div>
+            <button type="button" class="clip-scroll-btn" id="btnClipScrollRight" title="向右滑动查看更多片段（也支持鼠标滚轮直接左右滑）" aria-label="向右滑动">▶</button>
+            <div class="clip-strip-tools" id="clipStripTools"></div>
           </div>
 
-          <div class="ctrl-group">
-            <span class="ctrl-label">位置</span>
-            <input type="range" id="rngBottom" min="3" max="38" value="10" title="向上拖动可用黑底盖住视频原有硬字幕" />
+          <!-- Controls Strip -->
+          <div class="sub-controls">
+            <div class="deck-status-block">
+              <span class="episode-timeline-info" id="epTimelineInfo">未播放分集</span>
+              <div class="trans-progress" id="transProgress">就绪</div>
+              <span class="trans-channel-badge" id="transChannelBadge" style="display:none;"></span>
+            </div>
+
+            <div class="deck-tuning-block">
+              <div class="ctrl-group">
+                <span class="ctrl-label">字号</span>
+                <input type="range" id="rngFontSize" min="16" max="44" value="24" />
+              </div>
+
+              <div class="ctrl-group">
+                <span class="ctrl-label">位置</span>
+                <input type="range" id="rngBottom" min="3" max="38" value="10" title="向上拖动可用黑底盖住视频原有硬字幕" />
+              </div>
+
+              <div class="ctrl-group" title="微调字幕出现时机：正数(+)延后出现，负数(-)提前出现；点中间数值可归零（导出字幕和导入剪映会同步应用）">
+                <span class="ctrl-label">延时</span>
+                <button class="btn btn-xs" type="button" id="btnSubOffsetMinus" title="提前 0.1 秒">-0.1s</button>
+                <button class="btn btn-xs sync-offset-pill" type="button" id="btnSubOffsetReset" title="点击归零 (0.0s)">0.0s</button>
+                <button class="btn btn-xs" type="button" id="btnSubOffsetPlus" title="延后 0.1 秒">+0.1s</button>
+              </div>
+
+              <button class="btn btn-sm" id="btnSolidMask" title="纯黑不透明底框，可直接遮挡原视频底部外语硬字幕">纯黑遮挡底</button>
+
+              <div class="ctrl-group">
+                <button class="btn btn-sm speed-btn btn-active" data-rate="1">1x</button>
+                <button class="btn btn-sm speed-btn" data-rate="1.25">1.25x</button>
+                <button class="btn btn-sm speed-btn" data-rate="1.5">1.5x</button>
+                <button class="btn btn-sm speed-btn" data-rate="2">2x</button>
+              </div>
+            </div>
+
+            <div class="spacer"></div>
+            <div class="deck-switches-block">
+              <label class="chk" title="按顺序自动连播本集下一片段">
+                <input type="checkbox" id="chkAutoChain" checked /> 顺序连播
+              </label>
+              <label class="chk" title="翻译完当前点击的这集后，自动在后台顺延翻译后续集数直到最后一集（不会自动从第 1 集开始；点重译时自动暂停并优先重译）">
+                <input type="checkbox" id="chkAutoNextEp" checked /> 顺延译下集
+              </label>
+              <label class="chk" title="去掉句末多余逗号句号，并将长句按时间拆分，适合剪映竖屏">
+                <input type="checkbox" id="chkJianying" checked /> 剪映排版
+              </label>
+            </div>
+            <div class="deck-actions-block">
+              <button class="btn btn-primary" id="btnExportEpisodeSrt" title="按当前排列顺序合并导出纯译文字幕 (.srt)">导出本集中文字幕 (.srt)</button>
+              <button class="btn btn-green" id="btnExportJianying" title="一剧生成一个剪映草稿，每集独立一条时间线（视频 + 译文字幕自动上轨），后续导入自动追加">🎬 导入剪映</button>
+              <button class="btn btn-sm" id="btnQuickMark" title="切换批注模式并在当前时间点打点 (M)">💬 打点 (M)</button>
+              <button class="btn btn-amber btn-sm" id="btnQuickRedo" title="切换重做模式并标记当前片段需要重新生成的部分 (R)">🔁 标重做 (R)</button>
+            </div>
           </div>
-
-          <div class="ctrl-group" title="微调字幕出现时机：正数(+)延后出现，负数(-)提前出现；点中间数值可归零（导出字幕和导入剪映会同步应用）">
-            <span class="ctrl-label">延时</span>
-            <button class="btn btn-xs" type="button" id="btnSubOffsetMinus" title="提前 0.1 秒">-0.1s</button>
-            <button class="btn btn-xs sync-offset-pill" type="button" id="btnSubOffsetReset" title="点击归零 (0.0s)">0.0s</button>
-            <button class="btn btn-xs" type="button" id="btnSubOffsetPlus" title="延后 0.1 秒">+0.1s</button>
-          </div>
-
-          <button class="btn btn-sm" id="btnSolidMask" title="纯黑不透明底框，可直接遮挡原视频底部外语硬字幕">纯黑遮挡底</button>
-
-          <div class="ctrl-group">
-            <button class="btn btn-sm speed-btn btn-active" data-rate="1">1x</button>
-            <button class="btn btn-sm speed-btn" data-rate="1.25">1.25x</button>
-            <button class="btn btn-sm speed-btn" data-rate="1.5">1.5x</button>
-            <button class="btn btn-sm speed-btn" data-rate="2">2x</button>
-          </div>
-
-          <div class="spacer"></div>
-          <label class="chk" title="按顺序自动连播本集下一片段">
-            <input type="checkbox" id="chkAutoChain" checked /> 顺序连播
-          </label>
-          <label class="chk" title="翻译完当前点击的这集后，自动在后台顺延翻译后续集数直到最后一集（不会自动从第 1 集开始；点重译时自动暂停并优先重译）">
-            <input type="checkbox" id="chkAutoNextEp" checked /> 顺延译下集
-          </label>
-          <label class="chk" title="去掉句末多余逗号句号，并将长句按时间拆分，适合剪映竖屏">
-            <input type="checkbox" id="chkJianying" checked /> 剪映排版
-          </label>
-          <button class="btn btn-primary" id="btnExportEpisodeSrt" title="按当前排列顺序合并导出纯译文字幕 (.srt)">导出本集中文字幕 (.srt)</button>
-          <button class="btn btn-green" id="btnExportJianying" title="一剧生成一个剪映草稿，每集独立一条时间线（视频 + 译文字幕自动上轨），后续导入自动追加">🎬 导入剪映</button>
-          <button class="btn btn-sm" id="btnQuickMark" title="切换批注模式并在当前时间点打点 (M)">💬 打点 (M)</button>
-          <button class="btn btn-amber btn-sm" id="btnQuickRedo" title="切换重做模式并标记当前片段需要重新生成的部分 (R)">🔁 标重做 (R)</button>
         </div>
       </div>
 
@@ -305,9 +317,14 @@
 
             <div class="composer">
               <div class="composer-top">
-                <span style="font-size:11.5px; font-weight:700; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:210px;" id="redoTargetHint">未选择片段</span>
-                <label class="chk" title="勾选后标记整段重新生成，取消则按下方起止时间标记局部重做">
+                <span style="font-size:11.5px; font-weight:700; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%;" id="redoTargetHint">未选择片段</span>
+              </div>
+              <div class="composer-top redo-scope-row">
+                <label class="chk" title="勾选后标记当前片段整段重新生成，取消则按下方起止时间标记局部重做">
                   <input type="checkbox" id="chkRedoFullClip" /> 整段重做
+                </label>
+                <label class="chk redo-full-ep-chk" title="勾选后标记整集所有片段全部重新生成（无需选具体片段与时间段）">
+                  <input type="checkbox" id="chkRedoFullEpisode" /> 整集重做
                 </label>
               </div>
               <div class="composer-top" id="redoRangeRow" style="margin-bottom:6px;">
@@ -505,6 +522,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=25"></script>
+  <script type="module" src="./js/app.js?v=26"></script>
 </body>
 </html>

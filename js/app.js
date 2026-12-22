@@ -1,10 +1,10 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=25";
-import { pickNextTranslationTask } from "./translation-queue.js?v=25";
+import { extractAudio16kMono } from "./audio-extractor.js?v=26";
+import { pickNextTranslationTask } from "./translation-queue.js?v=26";
 import {
   extractTextFromDocxArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber
-} from "./script-matcher.js?v=25";
+} from "./script-matcher.js?v=26";
 import {
   translateLines,
   getLastTranslateStats,
@@ -16,7 +16,7 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=25";
+} from "./translator.js?v=26";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -102,6 +102,7 @@ const el = {
   aiProgressBar: $("aiProgressBar"),
   aiProgressFill: $("aiProgressFill"),
 
+  btnToggleLayout: $("btnToggleLayout"),
   selTheme: $("selTheme"),
   btnToggleSubRail: $("btnToggleSubRail"),
   btnRetranslateClip: $("btnRetranslateClip"),
@@ -182,6 +183,7 @@ const el = {
   btnRedoScope: $("btnRedoScope"),
   redoTargetHint: $("redoTargetHint"),
   chkRedoFullClip: $("chkRedoFullClip"),
+  chkRedoFullEpisode: $("chkRedoFullEpisode"),
   redoRangeRow: $("redoRangeRow"),
   redoStartPill: $("redoStartPill"),
   btnSetRedoStart: $("btnSetRedoStart"),
@@ -257,6 +259,7 @@ const state = {
   epFilter: "all",
 
   theme: "ocean",
+  layoutMode: "vertical", // "vertical" | "horizontal"
   reviewMode: "note", // "note" | "redo"
   notes: [],
   redos: [],
@@ -409,6 +412,9 @@ function loadPrefs() {
     if (!raw) return;
     const p = JSON.parse(raw);
     if (THEMES.includes(p.theme)) state.theme = p.theme;
+    if (p.layoutMode === "horizontal" || p.layoutMode === "vertical") {
+      state.layoutMode = p.layoutMode;
+    }
     if (p.reviewMode === "redo" || p.reviewMode === "note") state.reviewMode = p.reviewMode;
     if (p.lang && el.selLang.querySelector(`option[value="${p.lang}"]`)) el.selLang.value = p.lang;
     if (p.targetLang && el.selTargetLang.querySelector(`option[value="${p.targetLang}"]`)) {
@@ -459,6 +465,7 @@ function savePrefs() {
       PREFS_KEY,
       JSON.stringify({
         theme: state.theme,
+        layoutMode: state.layoutMode,
         reviewMode: state.reviewMode,
         lang: el.selLang.value,
         targetLang: el.selTargetLang.value,
@@ -657,6 +664,19 @@ function applyTheme(themeName, persist = true) {
   if (persist) savePrefs();
 }
 
+function applyLayoutMode(mode, persist = true) {
+  state.layoutMode = mode === "horizontal" ? "horizontal" : "vertical";
+  const isVertical = state.layoutMode === "vertical";
+  document.body.classList.toggle("layout-vertical", isVertical);
+  if (el.btnToggleLayout) {
+    el.btnToggleLayout.textContent = isVertical ? "📱 竖屏大窗" : "🖥️ 横屏模式";
+    el.btnToggleLayout.classList.toggle("btn-active", isVertical);
+  }
+  renderClipStrip();
+  updateClipScrollButtons();
+  if (persist) savePrefs();
+}
+
 function setReviewMode(mode, persist = true) {
   state.reviewMode = mode === "redo" ? "redo" : "note";
   const isNote = state.reviewMode === "note";
@@ -748,7 +768,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=25", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=26", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -2704,7 +2724,7 @@ function renderClipStrip() {
 
   ep.clips.forEach((c, idx) => {
     const clipRedoCnt = state.redos.filter(
-      (r) => r.episodeName === ep.name && r.clipFileName === c.name && !r.done
+      (r) => r.episodeName === ep.name && !r.done && (r.fullEpisode || r.clipFileName === c.name)
     ).length;
 
     const pill = document.createElement("div");
@@ -2722,6 +2742,7 @@ function renderClipStrip() {
       c.status === "done" ? "✓" : c.status === "working" ? "⚡" : c.status === "error" ? "⚠" : "";
     const durTxt = c.duration > 0 ? ` (${formatMs(Math.round(c.duration * 1000))})` : "";
 
+    const isVert = state.layoutMode === "vertical";
     pill.innerHTML = `
       <span class="clip-drag">⋮⋮</span>
       <span class="clip-label">${idx + 1}. ${escapeHtml(c.name)}${durTxt}</span>
@@ -2731,8 +2752,8 @@ function renderClipStrip() {
         <button type="button" class="clip-op-btn retry${c.status === "error" ? " is-error" : ""}" title="仅重新识别并翻译这一段"${
       c.status === "working" ? " disabled" : ""
     }>↻</button>
-        <button type="button" class="clip-op-btn prev" title="前移一段" ${idx === 0 ? "disabled" : ""}>◀</button>
-        <button type="button" class="clip-op-btn next" title="后移一段" ${idx === ep.clips.length - 1 ? "disabled" : ""}>▶</button>
+        <button type="button" class="clip-op-btn prev" title="前移一段" ${idx === 0 ? "disabled" : ""}>${isVert ? "▲" : "◀"}</button>
+        <button type="button" class="clip-op-btn next" title="后移一段" ${idx === ep.clips.length - 1 ? "disabled" : ""}>${isVert ? "▼" : "▶"}</button>
         <button type="button" class="clip-op-btn del" title="从本集移除该片段（例如删去多余的重跑版本）">✕</button>
       </span>
     `;
@@ -2775,7 +2796,10 @@ function renderClipStrip() {
       e.stopPropagation();
       clearClipDropMarkers();
       const rect = pill.getBoundingClientRect();
-      const after = e.clientX - rect.left > rect.width / 2;
+      const after =
+        state.layoutMode === "vertical"
+          ? e.clientY - rect.top > rect.height / 2
+          : e.clientX - rect.left > rect.width / 2;
       pill.classList.add(after ? "drop-after" : "drop-before");
     });
     pill.addEventListener("dragleave", () => {
@@ -2788,7 +2812,10 @@ function renderClipStrip() {
       const fromIdx = state.draggingClipIndex;
       state.draggingClipIndex = -1;
       const rect = pill.getBoundingClientRect();
-      const after = e.clientX - rect.left > rect.width / 2;
+      const after =
+        state.layoutMode === "vertical"
+          ? e.clientY - rect.top > rect.height / 2
+          : e.clientX - rect.left > rect.width / 2;
       clearClipDropMarkers();
       let targetIdx = idx + (after ? 1 : 0);
       if (fromIdx < targetIdx) targetIdx--;
@@ -3167,11 +3194,30 @@ function renderNotes() {
   });
 }
 
+function syncRedoScopeUi() {
+  const ep = getActiveEpisode();
+  const fullEpisode = Boolean(el.chkRedoFullEpisode && el.chkRedoFullEpisode.checked);
+  const fullClip = !fullEpisode && Boolean(el.chkRedoFullClip && el.chkRedoFullClip.checked);
+
+  if (el.redoRangeRow) {
+    el.redoRangeRow.style.opacity = fullEpisode || fullClip ? "0.35" : "1";
+    el.redoRangeRow.style.pointerEvents = fullEpisode || fullClip ? "none" : "auto";
+  }
+
+  if (fullEpisode && ep && el.redoTargetHint) {
+    el.redoTargetHint.textContent = `${ep.name} · 整集全部 (${ep.clips.length}段)`;
+    el.redoTargetHint.title = `${ep.name} 整集重做（共 ${ep.clips.length} 段）`;
+  } else {
+    updateRedoTargetHint();
+  }
+}
+
 function saveCurrentRedo() {
   const ep = getActiveEpisode();
   const clip = getActiveClip();
-  if (!ep || !clip) {
-    showToast("请先打开视频片段");
+  const fullEpisode = Boolean(el.chkRedoFullEpisode && el.chkRedoFullEpisode.checked);
+  if (!ep || (!fullEpisode && !clip)) {
+    showToast(fullEpisode ? "请先选择一集视频" : "请先打开视频片段");
     return;
   }
   const reason = el.redoInput.value.trim();
@@ -3182,17 +3228,20 @@ function saveCurrentRedo() {
     return;
   }
 
-  const fullClip = Boolean(el.chkRedoFullClip.checked);
-  const startMs = fullClip ? 0 : Math.min(state.redoStartMs, state.redoEndMs);
-  const endMs = fullClip
+  const fullClip = !fullEpisode && Boolean(el.chkRedoFullClip.checked);
+  const startMs = fullEpisode || fullClip ? 0 : Math.min(state.redoStartMs, state.redoEndMs);
+  const endMs = fullEpisode
+    ? 0
+    : fullClip
     ? Math.round((clip.duration || 0) * 1000)
     : Math.max(state.redoStartMs, state.redoEndMs);
 
   state.redos.push({
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     episodeName: ep.name,
-    clipFileName: clip.name,
-    clipIndex: state.activeClipIndex,
+    clipFileName: fullEpisode ? `整集(${ep.clips.length}段)` : clip.name,
+    clipIndex: fullEpisode ? -1 : state.activeClipIndex,
+    fullEpisode,
     fullClip,
     startMs,
     endMs,
@@ -3201,18 +3250,24 @@ function saveCurrentRedo() {
     done: false
   });
 
-  if (ep.status === "unreviewed") ep.status = "needsfix";
+  ep.status = "needsfix";
 
   el.redoInput.value = "";
   el.chkRedoFullClip.checked = false;
-  el.redoRangeRow.style.opacity = "1";
+  if (el.chkRedoFullEpisode) el.chkRedoFullEpisode.checked = false;
+  syncRedoScopeUi();
   state.selectedRedoTags.clear();
   renderRedoTagChips();
   renderClipStrip();
   renderEpisodeFolders();
   renderRedos();
+  renderDramaBar();
   persistReview();
-  showToast(`已添加重做标记：${ep.name} / 第 ${state.activeClipIndex + 1} 段`);
+  showToast(
+    fullEpisode
+      ? `已添加【整集重做】标记：${ep.name}（共 ${ep.clips.length} 段）`
+      : `已添加重做标记：${ep.name} / 第 ${state.activeClipIndex + 1} 段`
+  );
 
   if (state.wasPlayingBeforeRedo) {
     state.wasPlayingBeforeRedo = false;
@@ -3248,15 +3303,17 @@ function renderRedos() {
 
   visible.forEach((r) => {
     const card = document.createElement("div");
-    card.className = "note-card redo-card" + (r.done ? " done" : "");
-    const rangeStr = r.fullClip ? "整段重做" : `${formatMs(r.startMs)} ~ ${formatMs(r.endMs)}`;
+    card.className = "note-card redo-card" + (r.fullEpisode ? " full-ep" : "") + (r.done ? " done" : "");
+    const titleLabel = r.fullEpisode
+      ? `${escapeHtml(r.episodeName)} · 【整集重做】 ▶`
+      : `${escapeHtml(r.episodeName)} · ${escapeHtml(r.clipFileName)} [${
+          r.fullClip ? "整段重做" : `${formatMs(r.startMs)} ~ ${formatMs(r.endMs)}`
+        }] ▶`;
     card.innerHTML = `
       <div class="note-head">
-        <button class="note-jump redo-jump" title="跳到该片段指定位置">${escapeHtml(r.episodeName)} · ${escapeHtml(
-      r.clipFileName
-    )} [${rangeStr}] ▶</button>
+        <button class="note-jump redo-jump" title="${r.fullEpisode ? "跳到本集第 1 段开头" : "跳到该片段指定位置"}">${titleLabel}</button>
         <div style="display:flex; gap:4px; flex-shrink:0;">
-          <button class="btn btn-xs ${r.done ? "btn-green" : ""}">${r.done ? "已重跑 ✓" : "待重做"}</button>
+          <button class="btn btn-xs ${r.done ? "btn-green" : ""}">${r.done ? "已重做 ✓" : "待重做"}</button>
           <button class="btn btn-red btn-xs">删除</button>
         </div>
       </div>
@@ -3267,6 +3324,10 @@ function renderRedos() {
       const ep = state.episodeFolders.find((e) => e.name === r.episodeName);
       if (!ep) {
         showToast(`未找到分集「${r.episodeName}」（请先载入对应剧集文件夹）`);
+        return;
+      }
+      if (r.fullEpisode) {
+        await seekToEpisodeClipTime(ep, 0, 0, { autoPlay: true });
         return;
       }
       let clipIdx = r.clipFileName ? ep.clips.findIndex((c) => c.name === r.clipFileName) : -1;
@@ -3366,9 +3427,13 @@ function copyRedoSummary() {
     lines.push(`▼ ${epName}`);
     items.sort((a, b) => (a.clipIndex || 0) - (b.clipIndex || 0) || (a.startMs || 0) - (b.startMs || 0));
     for (const item of items) {
-      const rangeStr = item.fullClip ? "整段重做" : `${formatMs(item.startMs)}~${formatMs(item.endMs)}`;
       const tagStr = item.tags ? `[${item.tags}] ` : "";
-      lines.push(`  - ${item.clipFileName} [${rangeStr}] ${tagStr}${item.reason || ""}`);
+      if (item.fullEpisode) {
+        lines.push(`  - 【整集重做】 ${tagStr}${item.reason || ""}`);
+      } else {
+        const rangeStr = item.fullClip ? "整段重做" : `${formatMs(item.startMs)}~${formatMs(item.endMs)}`;
+        lines.push(`  - ${item.clipFileName} [${rangeStr}] ${tagStr}${item.reason || ""}`);
+      }
     }
     lines.push("");
   }
@@ -4140,6 +4205,13 @@ function bindEvents() {
     }
   });
 
+  if (el.btnToggleLayout) {
+    el.btnToggleLayout.addEventListener("click", () => {
+      const nextMode = state.layoutMode === "vertical" ? "horizontal" : "vertical";
+      applyLayoutMode(nextMode, true);
+      showToast(nextMode === "vertical" ? "已切换为 9:16 竖屏影院大窗" : "已切换为传统横屏布局", 2200);
+    });
+  }
   el.selTheme.addEventListener("change", () => applyTheme(el.selTheme.value, true));
 
   el.selSubMode.addEventListener("change", () => {
@@ -4464,14 +4536,33 @@ function bindEvents() {
     const ep = getActiveEpisode();
     if (!ep) return;
     ep.status = "approved";
+
+    let autoDoneCount = 0;
+    state.redos.forEach((r) => {
+      if (r.episodeName === ep.name && !r.done) {
+        r.done = true;
+        autoDoneCount++;
+      }
+    });
+
+    renderRedos();
+    renderClipStrip();
     renderEpisodeFolders();
     persistReview();
     const curIdx = state.episodeFolders.findIndex((x) => x.id === ep.id);
     renderDramaBar();
     if (curIdx >= 0 && curIdx + 1 < state.episodeFolders.length) {
       loadAndPlayEpisode(state.episodeFolders[curIdx + 1], 0);
+      if (autoDoneCount > 0) {
+        showToast(`✓ 「${ep.name}」已通过，已自动将该集 ${autoDoneCount} 条待重做转为「已重做」`, 3600);
+      }
     } else {
-      showToast(`「${ep.name}」已标记通过！全部剧集已到达最后一集`);
+      showToast(
+        autoDoneCount > 0
+          ? `✓ 「${ep.name}」已通过（已自动完成 ${autoDoneCount} 条待重做），全部剧集已到达最后一集`
+          : `「${ep.name}」已标记通过！全部剧集已到达最后一集`,
+        3600
+      );
     }
   });
 
@@ -4575,8 +4666,19 @@ function bindEvents() {
   el.btnCopyReview.addEventListener("click", copyReviewSummary);
 
   el.chkRedoFullClip.addEventListener("change", () => {
-    el.redoRangeRow.style.opacity = el.chkRedoFullClip.checked ? "0.4" : "1";
+    if (el.chkRedoFullClip.checked && el.chkRedoFullEpisode) {
+      el.chkRedoFullEpisode.checked = false;
+    }
+    syncRedoScopeUi();
   });
+  if (el.chkRedoFullEpisode) {
+    el.chkRedoFullEpisode.addEventListener("change", () => {
+      if (el.chkRedoFullEpisode.checked && el.chkRedoFullClip) {
+        el.chkRedoFullClip.checked = false;
+      }
+      syncRedoScopeUi();
+    });
+  }
   el.btnSetRedoStart.addEventListener("click", () => {
     state.redoStartMs = Math.floor((el.player.currentTime || 0) * 1000);
     el.redoStartPill.textContent = formatMs(state.redoStartMs);
@@ -4793,6 +4895,7 @@ function tickLoop() {
 function init() {
   loadPrefs();
   applyTheme(state.theme, false);
+  applyLayoutMode(state.layoutMode, false);
   setReviewMode(state.reviewMode, false);
   el.btnSubRailScope.textContent = state.subRailScope === "episode" ? "范围：本集全部" : "范围：仅当前段";
   applySubtitleVisualPrefs();

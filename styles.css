@@ -1020,10 +1020,108 @@ input[type="range"] { accent-color: var(--accent); width: 66px; cursor: pointer;
 .script-row-zh { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.45; }
 .script-row-orig { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
 
+/* Stage Deck (horizontal mode keeps original exact flow via display:contents) */
+.stage-deck {
+  display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+}
+.deck-status-block, .deck-tuning-block, .deck-switches-block, .deck-actions-block {
+  display: contents;
+}
+
+/* Redo scope row & full-episode highlight */
+.redo-scope-row {
+  background: var(--panel-soft); border: 1px solid var(--border);
+  border-radius: 8px; padding: 5px 8px; justify-content: flex-start; gap: 14px;
+}
+.redo-full-ep-chk {
+  color: var(--amber-text); font-weight: 700;
+}
+.note-card.redo-card.full-ep {
+  border-left: 3.5px solid var(--amber);
+}
+
+/* 9:16 Vertical Portrait Cinema Mode */
+body.layout-vertical .stage-col {
+  flex-direction: row; align-items: stretch; gap: 12px; padding: 10px 12px;
+}
+body.layout-vertical .video-wrap {
+  flex: 0 0 auto; height: 100%; aspect-ratio: 9 / 16;
+  max-width: min(500px, 55%); min-width: 260px;
+}
+body.layout-vertical .video-wrap video {
+  width: 100%; height: 100%; object-fit: contain;
+}
+body.layout-vertical .empty-stage {
+  padding: 16px; gap: 10px;
+}
+body.layout-vertical .empty-stage h2 {
+  font-size: 15.5px; line-height: 1.45;
+}
+body.layout-vertical .empty-stage p {
+  font-size: 12px; line-height: 1.6;
+}
+body.layout-vertical .cloud-notice {
+  font-size: 11px; padding: 8px 10px;
+}
+body.layout-vertical .stage-deck {
+  flex: 1; min-width: 270px; height: 100%; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 9px; padding-right: 2px;
+}
+body.layout-vertical .stage-deck::-webkit-scrollbar { width: 6px; }
+body.layout-vertical .stage-deck::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+body.layout-vertical .clip-strip-bar {
+  flex-direction: column; align-items: stretch; gap: 6px; padding: 9px 10px;
+}
+body.layout-vertical .clip-scroll-btn { display: none; }
+body.layout-vertical .clip-strip {
+  flex-direction: column; align-items: stretch;
+  overflow-x: visible; overflow-y: auto; max-height: 220px;
+  padding: 0; gap: 5px;
+}
+body.layout-vertical .clip-pill {
+  width: 100%; justify-content: flex-start; padding: 7px 9px;
+}
+body.layout-vertical .clip-pill .clip-label {
+  flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+body.layout-vertical .clip-pill .clip-ops { margin-left: auto; }
+body.layout-vertical .clip-pill.drop-before { box-shadow: 0 -3px 0 var(--accent); }
+body.layout-vertical .clip-pill.drop-after { box-shadow: 0 3px 0 var(--accent); }
+body.layout-vertical .clip-strip-tools {
+  border-left: none; padding-left: 0; border-top: 1px solid var(--border);
+  padding-top: 6px; justify-content: flex-end;
+}
+body.layout-vertical .sub-controls {
+  flex-direction: column; align-items: stretch; gap: 9px;
+  padding: 10px 11px; flex: 1;
+}
+body.layout-vertical .sub-controls .spacer { display: none; }
+body.layout-vertical .deck-status-block {
+  display: flex; flex-direction: column; gap: 6px;
+  padding-bottom: 8px; border-bottom: 1px solid var(--border);
+}
+body.layout-vertical .deck-tuning-block {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 7px 9px;
+  padding-bottom: 8px; border-bottom: 1px solid var(--border);
+}
+body.layout-vertical .deck-switches-block {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+  padding-bottom: 8px; border-bottom: 1px solid var(--border);
+}
+body.layout-vertical .deck-actions-block {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: auto;
+}
+body.layout-vertical .deck-actions-block .btn {
+  justify-content: center; padding: 7px 8px;
+}
+
 @media (max-width: 1120px) {
   html, body { overflow: auto; }
   .app { height: auto; min-height: 100vh; }
   .main { flex-direction: column; }
   .sub-rail, .sidebar { width: 100%; border-left: none; border-right: none; border-top: 1.5px solid var(--border); height: 420px; }
   .video-wrap { min-height: 360px; }
+  body.layout-vertical .stage-col { flex-direction: column; }
+  body.layout-vertical .video-wrap { width: 100%; max-width: 420px; height: auto; margin: 0 auto; }
+  body.layout-vertical .stage-deck { height: auto; overflow-y: visible; }
 }
