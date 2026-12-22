@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=27" />
+  <link rel="stylesheet" href="./styles.css?v=28" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -92,7 +92,7 @@
 
       <div class="spacer"></div>
       <button class="btn btn-sm btn-active" id="btnToggleLayout" title="在「9:16 竖屏影院大窗」与「传统横屏布局」之间一键切换">📱 竖屏大窗</button>
-      <button class="btn btn-sm" id="btnOpenTetris" title="审片间隙放松一下：俄罗斯方块 × 消消乐（双击空格确认瞬落，自动保存最高分，后台翻译照常运行）">🎮 游戏</button>
+      <button class="btn btn-sm" id="btnOpenTetris" title="审片间隙放松一下：经典俄罗斯方块（多行消除分数翻倍、晶钻建模、光束碎晶特效、双击空格确认瞬落，自动保存最高分）">🎮 游戏</button>
       <select id="selTheme" title="切换界面视觉风格（共 10 款主题）">
         <option value="ocean" selected>🌊 深海流光</option>
         <option value="matcha">🍵 护眼抹茶</option>
@@ -521,54 +521,76 @@
     </div>
   </div>
 
-  <!-- Match-3 Tetris Mini-Game Modal -->
+  <!-- Classic Luxury Tetris Mini-Game Modal -->
   <div class="modal-backdrop" id="tetrisModal">
     <div class="modal-card tetris-modal-card">
       <div class="tetris-modal-head">
         <div>
-          <h3 style="margin:0;">🎮 消消俄罗斯方块</h3>
+          <h3 style="margin:0;">🎮 经典俄罗斯方块 · 晶钻版</h3>
           <div style="font-size:11.5px; color:var(--muted); margin-top:2px;">
-            后台顺延翻译照常运行 · <b>双击空格</b>确认瞬落 · 满行与同色横/竖 ≥3 连珠触发重力连锁
+            后台翻译照常运行 · 多行消除<b>分数翻倍</b> · <b>双击空格</b>确认瞬落 · <b>C/Shift</b> 暂存
           </div>
         </div>
         <button class="btn btn-sm" type="button" id="btnCloseTetris">关闭</button>
       </div>
 
       <div class="tetris-layout">
-        <div class="tetris-board-wrap">
-          <canvas id="tetrisCanvas" width="300" height="600"></canvas>
-          <div class="tetris-space-hint" id="tetrisSpaceHint">⚡ 再按一次空格确认瞬落！</div>
-          <div class="tetris-overlay" id="tetrisOverlay">
-            <div class="tetris-overlay-title" id="tetrisOverlayTitle">消消俄罗斯方块</div>
-            <div class="tetris-overlay-desc" id="tetrisOverlayDesc"></div>
+        <!-- Left slim column: Hold + High Records + Multiplier Table -->
+        <div class="tetris-side-col">
+          <div class="tetris-card tetris-hold-card" id="btnTetrisHoldCard" title="点击或按 C / Shift 暂存或交换当前方块（每次落定限 1 次）">
+            <div class="tetris-card-head">
+              <span>暂存 (C)</span>
+            </div>
+            <canvas id="tetrisHoldCanvas" width="96" height="68"></canvas>
           </div>
-        </div>
 
-        <div class="tetris-hud">
-          <div class="tetris-card">
+          <div class="tetris-card tetris-record-card">
             <div class="tetris-card-head">
               <span>🏆 最高记录</span>
               <span class="tetris-new-record" id="tetrisNewRecordBadge" style="display:none;">新纪录!</span>
             </div>
             <div class="tetris-best-score" id="tetrisBestScore">0</div>
-            <div class="tetris-substats">
-              <span>最高消行：<b id="tetrisBestLines">0</b></span>
-              <span>最高连锁：<b id="tetrisBestCombo">0连</b></span>
+            <div class="tetris-substats-col">
+              <span>最高消行 <b id="tetrisBestLines">0</b></span>
+              <span>最高连击 <b id="tetrisBestCombo">0连</b></span>
+              <span>单局四消 <b id="tetrisBestTetris">0次</b></span>
             </div>
+          </div>
+
+          <div class="tetris-score-guide">
+            <div class="tetris-guide-title">多行翻倍（× 等级）</div>
+            <div class="tetris-mult-row"><span>1行 单消</span><b>100</b></div>
+            <div class="tetris-mult-row"><span>2行 <em class="tag-x">×2</em></span><b>400</b></div>
+            <div class="tetris-mult-row"><span>3行 <em class="tag-x">×4</em></span><b>1200</b></div>
+            <div class="tetris-mult-row is-tetris"><span>4行 <em class="tag-x">×8</em></span><b>3200</b></div>
+            <div class="tetris-guide-note">连续消除触发连击倍率；连着四消再享 <b>B2B ×1.5</b></div>
+          </div>
+        </div>
+
+        <!-- Center: Luxury framed HiDPI Board -->
+        <div class="tetris-board-wrap">
+          <canvas id="tetrisCanvas" width="300" height="600"></canvas>
+          <div class="tetris-space-hint" id="tetrisSpaceHint">⚡ 再按一次空格确认瞬落！</div>
+          <div class="tetris-overlay" id="tetrisOverlay">
+            <div class="tetris-overlay-title" id="tetrisOverlayTitle">经典奢华俄罗斯方块</div>
+            <div class="tetris-overlay-desc" id="tetrisOverlayDesc"></div>
+          </div>
+        </div>
+
+        <!-- Right slim column: Next x3 + Live Stats + Controls + Legend -->
+        <div class="tetris-side-col">
+          <div class="tetris-card" style="align-items:center;">
+            <div class="tetris-card-head" style="width:100%;"><span>接下来 (×3)</span></div>
+            <canvas id="tetrisNextCanvas" width="96" height="196"></canvas>
           </div>
 
           <div class="tetris-card">
             <div class="tetris-stat-grid">
-              <div class="tetris-stat-box"><span>当前得分</span><b id="tetrisScore">0</b></div>
-              <div class="tetris-stat-box"><span>消除行数</span><b id="tetrisLines">0</b></div>
+              <div class="tetris-stat-box"><span>得分</span><b id="tetrisScore">0</b></div>
+              <div class="tetris-stat-box"><span>消行</span><b id="tetrisLines">0</b></div>
               <div class="tetris-stat-box"><span>等级</span><b id="tetrisLevel">1</b></div>
-              <div class="tetris-stat-box"><span>连锁倍率</span><b id="tetrisCombo">x1.0</b></div>
+              <div class="tetris-stat-box"><span>连击</span><b id="tetrisCombo">x1.0</b></div>
             </div>
-          </div>
-
-          <div class="tetris-card" style="align-items:center;">
-            <div class="tetris-card-head" style="width:100%;"><span>下一个方块</span></div>
-            <canvas id="tetrisNextCanvas" width="112" height="84"></canvas>
           </div>
 
           <div class="tetris-btns">
@@ -577,15 +599,13 @@
           </div>
 
           <label class="chk" style="font-size:11.5px; color:var(--muted);">
-            <input type="checkbox" id="chkTetrisSound" checked /> 启用轻量音效
+            <input type="checkbox" id="chkTetrisSound" checked /> 启用水晶音效
           </label>
 
-          <div class="tetris-score-guide">
-            <div><b>操作：</b><code>←/→</code> 移动 · <code>↑</code> 旋转 · <code>↓</code> 加速 · <code>P</code> 暂停</div>
-            <div><b>瞬落：</b><span style="color:var(--amber-text); font-weight:700;">双击空格</span> 确认下落（防误触）</div>
-            <div style="margin-top:4px;"><b>多行倍增（× 等级）：</b></div>
-            <div>1行 100 · 2行 350 · 3行 900 · 4行 <b>2000</b></div>
-            <div>同色 ≥3 连珠触发<b>消消乐 + 重力连锁</b></div>
+          <div class="tetris-score-guide" style="margin-top:auto;">
+            <div><code>←/→</code> 移动 · <code>↑</code> 旋转</div>
+            <div><code>↓</code> 软降 · <code>C/Shift</code> 暂存</div>
+            <div><code>P</code> 暂停 · <span style="color:var(--amber-text); font-weight:700;">双击空格</span>瞬落</div>
           </div>
         </div>
       </div>
@@ -594,6 +614,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=27"></script>
+  <script type="module" src="./js/app.js?v=28"></script>
 </body>
 </html>

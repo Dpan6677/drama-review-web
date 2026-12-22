@@ -1,10 +1,10 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=27";
-import { pickNextTranslationTask } from "./translation-queue.js?v=27";
+import { extractAudio16kMono } from "./audio-extractor.js?v=28";
+import { pickNextTranslationTask } from "./translation-queue.js?v=28";
 import {
   extractTextFromDocxArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber
-} from "./script-matcher.js?v=27";
+} from "./script-matcher.js?v=28";
 import {
   translateLines,
   getLastTranslateStats,
@@ -16,8 +16,8 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=27";
-import { createTetrisModalController } from "./tetris-game.js?v=27";
+} from "./translator.js?v=28";
+import { createTetrisModalController } from "./tetris-game.js?v=28";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -250,6 +250,8 @@ const el = {
   tetrisModal: $("tetrisModal"),
   btnCloseTetris: $("btnCloseTetris"),
   tetrisCanvas: $("tetrisCanvas"),
+  tetrisHoldCanvas: $("tetrisHoldCanvas"),
+  btnTetrisHoldCard: $("btnTetrisHoldCard"),
   tetrisNextCanvas: $("tetrisNextCanvas"),
   tetrisOverlay: $("tetrisOverlay"),
   tetrisOverlayTitle: $("tetrisOverlayTitle"),
@@ -265,6 +267,7 @@ const el = {
   tetrisBestScore: $("tetrisBestScore"),
   tetrisBestLines: $("tetrisBestLines"),
   tetrisBestCombo: $("tetrisBestCombo"),
+  tetrisBestTetris: $("tetrisBestTetris"),
   tetrisNewRecordBadge: $("tetrisNewRecordBadge"),
 
   toast: $("toast")
@@ -790,7 +793,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=27", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=28", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -4884,6 +4887,8 @@ function bindEvents() {
       modal: el.tetrisModal,
       btnClose: el.btnCloseTetris,
       canvas: el.tetrisCanvas,
+      holdCanvas: el.tetrisHoldCanvas,
+      btnHoldCard: el.btnTetrisHoldCard,
       nextCanvas: el.tetrisNextCanvas,
       overlay: el.tetrisOverlay,
       overlayTitle: el.tetrisOverlayTitle,
@@ -4899,6 +4904,7 @@ function bindEvents() {
       elBestScore: el.tetrisBestScore,
       elBestLines: el.tetrisBestLines,
       elBestCombo: el.tetrisBestCombo,
+      elBestTetris: el.tetrisBestTetris,
       elNewRecordBadge: el.tetrisNewRecordBadge
     },
     {
