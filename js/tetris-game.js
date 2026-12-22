@@ -256,6 +256,15 @@ export function calcClearScore({ rowsCleared = 0, level = 1, combo = 1, backToBa
   return Math.round(base * Math.max(1, level) * comboMult * b2bMult);
 }
 
+/**
+ * Exponential drop speed curve (faster ramp per level, floor at 45ms/row):
+ * Each level multiplies the interval by 0.8 (20% shorter per level).
+ */
+export function calcDropIntervalMs(level = 1) {
+  const lv = Math.max(1, Math.floor(Number(level) || 1));
+  return Math.max(45, Math.round(760 * Math.pow(0.8, lv - 1)));
+}
+
 /* ---------------- Persistent High-Score Storage ---------------- */
 export function loadTetrisRecord() {
   const def = { bestScore: 0, bestLines: 0, bestCombo: 0, bestTetris: 0, gamesPlayed: 0 };
@@ -705,7 +714,7 @@ export function createTetrisModalController(dom, hooks = {}) {
   }
 
   function getDropIntervalMs() {
-    return Math.max(95, 760 - (level - 1) * 58);
+    return calcDropIntervalMs(level);
   }
 
   function syncHud() {
@@ -1378,11 +1387,12 @@ export function createTetrisModalController(dom, hooks = {}) {
         lockTimer = 0;
         dropAccum += dt;
         const interval = getDropIntervalMs();
-        if (dropAccum >= interval) {
-          dropAccum %= interval;
-          if (canPlacePiece(board, active, 0, 1)) {
-            active.y++;
-          }
+        while (dropAccum >= interval && canPlacePiece(board, active, 0, 1)) {
+          active.y++;
+          dropAccum -= interval;
+        }
+        if (!canPlacePiece(board, active, 0, 1)) {
+          dropAccum = 0;
         }
       }
     }

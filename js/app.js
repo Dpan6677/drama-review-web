@@ -1,10 +1,10 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=28";
-import { pickNextTranslationTask } from "./translation-queue.js?v=28";
+import { extractAudio16kMono } from "./audio-extractor.js?v=29";
+import { pickNextTranslationTask } from "./translation-queue.js?v=29";
 import {
   extractTextFromDocxArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber
-} from "./script-matcher.js?v=28";
+} from "./script-matcher.js?v=29";
 import {
   translateLines,
   getLastTranslateStats,
@@ -16,8 +16,8 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=28";
-import { createTetrisModalController } from "./tetris-game.js?v=28";
+} from "./translator.js?v=29";
+import { createTetrisModalController } from "./tetris-game.js?v=29";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -793,7 +793,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=28", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=29", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
