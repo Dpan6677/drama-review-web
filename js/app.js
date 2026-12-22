@@ -1,10 +1,10 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=26";
-import { pickNextTranslationTask } from "./translation-queue.js?v=26";
+import { extractAudio16kMono } from "./audio-extractor.js?v=27";
+import { pickNextTranslationTask } from "./translation-queue.js?v=27";
 import {
   extractTextFromDocxArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber
-} from "./script-matcher.js?v=26";
+} from "./script-matcher.js?v=27";
 import {
   translateLines,
   getLastTranslateStats,
@@ -16,7 +16,8 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=26";
+} from "./translator.js?v=27";
+import { createTetrisModalController } from "./tetris-game.js?v=27";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -103,6 +104,7 @@ const el = {
   aiProgressFill: $("aiProgressFill"),
 
   btnToggleLayout: $("btnToggleLayout"),
+  btnOpenTetris: $("btnOpenTetris"),
   selTheme: $("selTheme"),
   btnToggleSubRail: $("btnToggleSubRail"),
   btnRetranslateClip: $("btnRetranslateClip"),
@@ -244,6 +246,26 @@ const el = {
   btnClearScript: $("btnClearScript"),
   btnCloseScriptModal: $("btnCloseScriptModal"),
   scriptModalList: $("scriptModalList"),
+
+  tetrisModal: $("tetrisModal"),
+  btnCloseTetris: $("btnCloseTetris"),
+  tetrisCanvas: $("tetrisCanvas"),
+  tetrisNextCanvas: $("tetrisNextCanvas"),
+  tetrisOverlay: $("tetrisOverlay"),
+  tetrisOverlayTitle: $("tetrisOverlayTitle"),
+  tetrisOverlayDesc: $("tetrisOverlayDesc"),
+  tetrisSpaceHint: $("tetrisSpaceHint"),
+  btnTetrisStartPause: $("btnTetrisStartPause"),
+  btnTetrisRestart: $("btnTetrisRestart"),
+  chkTetrisSound: $("chkTetrisSound"),
+  tetrisScore: $("tetrisScore"),
+  tetrisLines: $("tetrisLines"),
+  tetrisLevel: $("tetrisLevel"),
+  tetrisCombo: $("tetrisCombo"),
+  tetrisBestScore: $("tetrisBestScore"),
+  tetrisBestLines: $("tetrisBestLines"),
+  tetrisBestCombo: $("tetrisBestCombo"),
+  tetrisNewRecordBadge: $("tetrisNewRecordBadge"),
 
   toast: $("toast")
 };
@@ -768,7 +790,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=26", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=27", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -4856,7 +4878,40 @@ function bindEvents() {
   el.clipStrip.addEventListener("scroll", updateClipScrollButtons);
   window.addEventListener("resize", updateClipScrollButtons);
 
+  createTetrisModalController(
+    {
+      btnOpen: el.btnOpenTetris,
+      modal: el.tetrisModal,
+      btnClose: el.btnCloseTetris,
+      canvas: el.tetrisCanvas,
+      nextCanvas: el.tetrisNextCanvas,
+      overlay: el.tetrisOverlay,
+      overlayTitle: el.tetrisOverlayTitle,
+      overlayDesc: el.tetrisOverlayDesc,
+      spaceHint: el.tetrisSpaceHint,
+      btnStartPause: el.btnTetrisStartPause,
+      btnRestart: el.btnTetrisRestart,
+      chkSound: el.chkTetrisSound,
+      elScore: el.tetrisScore,
+      elLines: el.tetrisLines,
+      elLevel: el.tetrisLevel,
+      elCombo: el.tetrisCombo,
+      elBestScore: el.tetrisBestScore,
+      elBestLines: el.tetrisBestLines,
+      elBestCombo: el.tetrisBestCombo,
+      elNewRecordBadge: el.tetrisNewRecordBadge
+    },
+    {
+      onOpen: () => {
+        if (el.player && !el.player.paused) {
+          el.player.pause();
+        }
+      }
+    }
+  );
+
   window.addEventListener("keydown", (e) => {
+    if (el.tetrisModal && el.tetrisModal.classList.contains("show")) return;
     const tag = (e.target && e.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (e.key === " ") {
