@@ -1,10 +1,10 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=29";
-import { pickNextTranslationTask } from "./translation-queue.js?v=29";
+import { extractAudio16kMono } from "./audio-extractor.js?v=30";
+import { pickNextTranslationTask } from "./translation-queue.js?v=30";
 import {
   extractTextFromDocxArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber
-} from "./script-matcher.js?v=29";
+} from "./script-matcher.js?v=30";
 import {
   translateLines,
   getLastTranslateStats,
@@ -16,8 +16,8 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=29";
-import { createTetrisModalController } from "./tetris-game.js?v=29";
+} from "./translator.js?v=30";
+import { createTetrisModalController } from "./tetris-game.js?v=30";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -60,13 +60,22 @@ const ISSUE_TAGS = [
 ];
 
 const REDO_TAGS = [
+  "人物错乱",
   "脸部崩坏",
+  "换脸/脸型漂移",
   "手部/肢体畸形",
+  "人物穿模/瞬移",
+  "视线/站位错乱",
+  "服装/造型不对",
   "穿帮/道具错乱",
+  "场景/光影跳变",
   "动作不连贯",
   "口型对不上",
-  "构图/景别重拍",
+  "声线/音色不对",
   "台词/配音重录",
+  "节奏太慢/卡顿",
+  "画面模糊/闪烁",
+  "构图/景别重拍",
   "整体重跑"
 ];
 
@@ -151,7 +160,9 @@ const el = {
   btnQuickMark: $("btnQuickMark"),
   btnQuickRedo: $("btnQuickRedo"),
 
+  deckReviewSlot: $("deckReviewSlot"),
   sidebar: $("sidebar"),
+  sideSectionNotes: $("sideSectionNotes"),
   epTitle: $("epTitle"),
   epStats: $("epStats"),
   btnSyncDramaFolder: $("btnSyncDramaFolder"),
@@ -693,6 +704,13 @@ function applyLayoutMode(mode, persist = true) {
   state.layoutMode = mode === "horizontal" ? "horizontal" : "vertical";
   const isVertical = state.layoutMode === "vertical";
   document.body.classList.toggle("layout-vertical", isVertical);
+  if (el.sideSectionNotes) {
+    if (isVertical && el.deckReviewSlot && el.sideSectionNotes.parentElement !== el.deckReviewSlot) {
+      el.deckReviewSlot.appendChild(el.sideSectionNotes);
+    } else if (!isVertical && el.sidebar && el.sideSectionNotes.parentElement !== el.sidebar) {
+      el.sidebar.appendChild(el.sideSectionNotes);
+    }
+  }
   if (el.btnToggleLayout) {
     el.btnToggleLayout.textContent = isVertical ? "📱 竖屏大窗" : "🖥️ 横屏模式";
     el.btnToggleLayout.classList.toggle("btn-active", isVertical);
@@ -793,7 +811,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=29", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=30", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -2591,6 +2609,17 @@ function renderSubRail() {
   syncSubRailActiveHighlight(Math.floor((el.player.currentTime || 0) * 1000));
 }
 
+function scrollSubRailItemToCenter(container, target, smooth = true) {
+  if (!container || !target) return;
+  const cRect = container.getBoundingClientRect();
+  const tRect = target.getBoundingClientRect();
+  const targetTopInContent = container.scrollTop + (tRect.top - cRect.top);
+  const idealScrollTop = targetTopInContent - (container.clientHeight - tRect.height) / 2;
+  const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+  const clampedTop = Math.max(0, Math.min(maxScrollTop, Math.round(idealScrollTop)));
+  container.scrollTo({ top: clampedTop, behavior: smooth ? "smooth" : "auto" });
+}
+
 function syncSubRailActiveHighlight(ms) {
   const ep = getActiveEpisode();
   const clip = getActiveClip();
@@ -2615,7 +2644,7 @@ function syncSubRailActiveHighlight(ms) {
     if (target) {
       target.classList.add("active");
       if (el.chkSubAutoScroll && el.chkSubAutoScroll.checked) {
-        target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        scrollSubRailItemToCenter(el.subRailList, target, true);
       }
     }
   }
@@ -3044,7 +3073,7 @@ function enterQuickMark() {
   setReviewMode("note", true);
   state.wasPlayingBeforeMark = !el.player.paused;
   captureCurrentNoteTime({ pauseVideo: state.wasPlayingBeforeMark, announce: false });
-  if (el.sidebar.classList.contains("hidden")) {
+  if (state.layoutMode !== "vertical" && el.sidebar.classList.contains("hidden")) {
     el.sidebar.classList.remove("hidden");
     el.btnToggleSidebar.textContent = "隐藏侧边栏";
   }
@@ -3069,7 +3098,7 @@ function enterQuickRedo() {
   if (state.redoEndMs <= state.redoStartMs) state.redoEndMs = state.redoStartMs + 2000;
   el.redoStartPill.textContent = formatMs(state.redoStartMs);
   el.redoEndPill.textContent = formatMs(state.redoEndMs);
-  if (el.sidebar.classList.contains("hidden")) {
+  if (state.layoutMode !== "vertical" && el.sidebar.classList.contains("hidden")) {
     el.sidebar.classList.remove("hidden");
     el.btnToggleSidebar.textContent = "隐藏侧边栏";
   }
@@ -4301,7 +4330,13 @@ function bindEvents() {
     });
   }
   el.chkJianying.addEventListener("change", savePrefs);
-  el.chkSubAutoScroll.addEventListener("change", savePrefs);
+  el.chkSubAutoScroll.addEventListener("change", () => {
+    savePrefs();
+    if (el.chkSubAutoScroll.checked) {
+      const activeItem = el.subRailList.querySelector(".sub-rail-item.active");
+      if (activeItem) scrollSubRailItemToCenter(el.subRailList, activeItem, true);
+    }
+  });
 
   el.selLang.addEventListener("change", () => {
     savePrefs();

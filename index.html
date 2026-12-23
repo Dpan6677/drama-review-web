@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=29" />
+  <link rel="stylesheet" href="./styles.css?v=30" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -231,6 +231,7 @@
                 <input type="checkbox" id="chkJianying" checked /> 剪映排版
               </label>
             </div>
+            <div class="deck-review-slot" id="deckReviewSlot"></div>
             <div class="deck-actions-block">
               <button class="btn btn-primary" id="btnExportEpisodeSrt" title="按当前排列顺序合并导出纯译文字幕 (.srt)">导出本集中文字幕 (.srt)</button>
               <button class="btn btn-green" id="btnExportJianying" title="一剧生成一个剪映草稿，每集独立一条时间线（视频 + 译文字幕自动上轨），后续导入自动追加">🎬 导入剪映</button>
@@ -267,7 +268,7 @@
           </div>
         </div>
 
-        <div class="side-section-notes">
+        <div class="side-section-notes" id="sideSectionNotes">
           <div class="review-mode-tabs">
             <button type="button" class="review-tab active" id="tabModeNote">
               💬 批注模式 <span class="mode-badge" id="badgeNoteCount">0</span>
@@ -614,6 +615,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=29"></script>
+  <script type="module" src="./js/app.js?v=30"></script>
 </body>
 </html>
