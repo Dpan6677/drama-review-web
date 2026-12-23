@@ -718,7 +718,18 @@ input[type="range"] { accent-color: var(--accent); width: 66px; cursor: pointer;
   background: var(--amber-soft); color: var(--amber-text);
 }
 .review-pane {
-  flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px;
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  padding: 10px; overflow-y: auto;
+}
+.review-pane::-webkit-scrollbar { width: 6px; }
+.review-pane::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; }
+.review-pane::-webkit-scrollbar-thumb:hover { background: var(--border-hover); }
+.review-pane .scroll-list {
+  flex: 0 0 auto; overflow: visible; min-height: 0; padding-right: 0; padding-bottom: 6px;
+}
+#btnCopyReview, #btnCopyRedos {
+  position: sticky; bottom: 0; z-index: 2; margin-top: auto !important;
+  box-shadow: 0 -6px 12px var(--panel);
 }
 .review-pane.hidden { display: none; }
 
@@ -1248,7 +1259,7 @@ body.layout-vertical .deck-switches-block {
   padding-bottom: 6px; border-bottom: 1px solid var(--border);
 }
 body.layout-vertical .deck-review-slot {
-  display: flex; flex-direction: column; flex: 1; min-height: 280px;
+  display: flex; flex-direction: column; flex: 1; min-height: 220px;
   overflow: hidden; background: var(--panel-soft);
   border: 1px solid var(--border); border-radius: 10px;
 }
@@ -1258,7 +1269,10 @@ body.layout-vertical .deck-review-slot .side-section-notes {
 body.layout-vertical .deck-review-slot .review-pane { padding: 8px 9px; }
 body.layout-vertical .deck-review-slot .composer { padding: 8px; margin-bottom: 6px; }
 body.layout-vertical .deck-review-slot .composer textarea { height: 42px; }
-body.layout-vertical .deck-review-slot .scroll-list { min-height: 64px; }
+body.layout-vertical .deck-review-slot #btnCopyReview,
+body.layout-vertical .deck-review-slot #btnCopyRedos {
+  box-shadow: 0 -6px 12px var(--panel-soft);
+}
 body.layout-vertical .deck-review-slot .tag-chip { padding: 2px 7px; font-size: 10.5px; }
 body.layout-vertical .deck-actions-block {
   display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 0; flex-shrink: 0;
