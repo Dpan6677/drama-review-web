@@ -426,6 +426,62 @@ function makeClipObject(yOffset = 0) {
   };
 }
 
+/**
+ * Enforce strict monotonic non-overlapping subtitle segments on Jianying's single
+ * text track so 30fps frame-grid quantization never pushes later cues forward.
+ *
+ * @param {Array<{startMs?: number, endMs?: number, text?: string}>} cues
+ * @param {number} [maxTimelineUs=Infinity]
+ * @returns {Array<{startUs: number, endUs: number, durUs: number, text: string}>}
+ */
+export function sanitizeTimelineCuesForJianying(cues, maxTimelineUs = Infinity) {
+  const prepared = [];
+  (cues || []).forEach((cue, origIdx) => {
+    const text = String(cue?.text || "").trim();
+    if (!text) return;
+    const startUs = Math.max(0, Math.round((Number(cue?.startMs) || 0) * 1000));
+    const rawEndUs = Math.round(
+      (Number.isFinite(cue?.endMs) ? Number(cue.endMs) : (Number(cue?.startMs) || 0) + 1000) * 1000
+    );
+    const endUs = Math.max(startUs + 100000, rawEndUs);
+    prepared.push({ startUs, endUs, text, origIdx });
+  });
+
+  prepared.sort((a, b) => a.startUs - b.startUs || a.origIdx - b.origIdx);
+
+  const out = [];
+  const hasMax = Number.isFinite(maxTimelineUs) && maxTimelineUs > 0;
+  const GAP_US = 10000; // 10ms safety gap prevents Jianying frame-grid collision shift
+  let prevEndUs = 0;
+
+  for (let i = 0; i < prepared.length; i++) {
+    const cur = prepared[i];
+    let startUs = Math.max(cur.startUs, prevEndUs);
+    if (hasMax && startUs >= maxTimelineUs - 80000) break;
+
+    const nextStartRaw = i + 1 < prepared.length ? prepared[i + 1].startUs : Infinity;
+    const maxByNext = Number.isFinite(nextStartRaw)
+      ? nextStartRaw - startUs > 220000
+        ? nextStartRaw - GAP_US
+        : nextStartRaw
+      : Infinity;
+    const hardLimit = Math.min(hasMax ? maxTimelineUs : Infinity, maxByNext);
+    if (hardLimit - startUs < 80000) {
+      continue;
+    }
+
+    const desiredDurUs = Math.max(200000, cur.endUs - cur.startUs);
+    let endUs = Math.min(startUs + desiredDurUs, hardLimit);
+    if (endUs - startUs < 80000) {
+      continue;
+    }
+    prevEndUs = endUs;
+    out.push({ startUs, endUs, durUs: endUs - startUs, text: cur.text });
+  }
+
+  return out;
+}
+
 function buildTimelineDraftContent({ timelineId, timelineName, clipsWithMeta, cues, width, height }) {
   const osName = detectPlatformOs();
   const videoMaterials = [];
@@ -523,12 +579,12 @@ function buildTimelineDraftContent({ timelineId, timelineName, clipsWithMeta, cu
   }
 
   let maxCueEndUs = 0;
-  for (const cue of cues || []) {
-    const txt = String(cue.text || "").trim();
-    if (!txt) continue;
-    const startUs = Math.max(0, Math.round((cue.startMs || 0) * 1000));
-    const rawEndUs = Math.round((cue.endMs || cue.startMs + 1000) * 1000);
-    const durUs = Math.max(200000, rawEndUs - startUs);
+  const safeCues = sanitizeTimelineCuesForJianying(
+    cues,
+    offsetUs > 0 ? offsetUs + 500000 : Infinity
+  );
+  for (const cue of safeCues) {
+    const { startUs, durUs, text: txt } = cue;
     maxCueEndUs = Math.max(maxCueEndUs, startUs + durUs);
 
     const txtMatId = makeUuid();

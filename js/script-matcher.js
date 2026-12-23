@@ -265,7 +265,7 @@ function isIgnorableMetaLine(line) {
  */
 function parseSpeakerHeaderLine(line) {
   const s = String(line || "").trim();
-  if (!s || s.length > 95) return null;
+  if (!s || s.length > 240) return null;
   if (isIgnorableMetaLine(s)) return null;
   if (!/[：:]$/.test(s)) return null;
 
@@ -273,7 +273,7 @@ function parseSpeakerHeaderLine(line) {
   if (!body) return null;
 
   // Name followed by optional parenthetical stage direction
-  const m = body.match(/^([A-Za-zÀ-ÖØ-öø-ÿ\u4e00-\u9fff0-9 .·'\-]{1,28})(?:\s*[（(]([^）)]{1,70})[）)])?$/);
+  const m = body.match(/^([A-Za-zÀ-ÖØ-öø-ÿ\u4e00-\u9fff0-9 .·'\-]{1,56})(?:\s*[（(]([^）)]{1,200})[）)])?$/);
   if (!m) return null;
 
   const speaker = m[1].trim();
@@ -508,6 +508,9 @@ export function parseBilingualScriptText(rawText, fileName = "") {
         }
       }
     }
+    if (spkHdr) {
+      continue;
+    }
 
     // Format B: inline "Speaker: text"
     const inline = parseInlineSpeakerDialogue(line);
@@ -588,6 +591,9 @@ export function parseBilingualScriptText(rawText, fileName = "") {
           i++;
           continue;
         }
+      }
+      if (spk) {
+        continue;
       }
       const inl = parseInlineSpeakerDialogue(line);
       const txt = inl ? inl.text : line;
@@ -700,38 +706,100 @@ function computeForeignSimilarity(spokenFolded, scriptFolded) {
   return { score, containment, lenRatio };
 }
 
-function splitZhProportionally(zhText, origPieces) {
+function splitZhProportionally(zhText, origPieces, cueDurations = null) {
   const m = origPieces.length;
   if (m <= 1) return [zhText];
   const clean = String(zhText || "").trim();
   if (clean.length < m * 2) return null;
 
-  const weights = origPieces.map((p) => Math.max(2, String(p || "").trim().length));
-  const totalW = weights.reduce((a, b) => a + b, 0) || 1;
-  const punctRe = /[，,;；:：、—–。！？!?]/;
+  const charWeights = origPieces.map((p) => Math.max(2, String(p || "").trim().length));
+  const charTotal = charWeights.reduce((a, b) => a + b, 0) || 1;
+  const hasDurations =
+    Array.isArray(cueDurations) &&
+    cueDurations.length === m &&
+    cueDurations.every((d) => Number.isFinite(d) && d > 0);
+  const durTotal = hasDurations ? cueDurations.reduce((a, b) => a + b, 0) : 0;
+
+  // Blend foreign character length (65%) with actual speaking duration (35%) when available
+  const shares = origPieces.map((_, idx) => {
+    const cShare = charWeights[idx] / charTotal;
+    if (!hasDurations || durTotal <= 0) return cShare;
+    const dShare = cueDurations[idx] / durTotal;
+    return 0.65 * cShare + 0.35 * dShare;
+  });
+
+  const isWordChar = (ch) => /[A-Za-zÀ-ÖØ-öø-ÿ0-9]/.test(ch || "");
+  const strongPunctRe = /[。！？；…]/;
+  const weakPunctRe = /[，、,;；:：—–]/;
   const splitPoints = [];
   let prev = 0;
-  let accum = 0;
+  let accumShare = 0;
 
   for (let k = 0; k < m - 1; k++) {
-    accum += weights[k];
-    const ideal = Math.round((clean.length * accum) / totalW);
+    accumShare += shares[k];
+    const ideal = Math.round(clean.length * accumShare);
     const minIdx = Math.max(prev + 2, ideal - Math.max(3, Math.round(clean.length * 0.34)));
     const maxIdx = Math.min(clean.length - 2 * (m - 1 - k), ideal + Math.max(3, Math.round(clean.length * 0.34)));
     if (minIdx > maxIdx) return null;
 
-    let best = -1;
-    let bestDist = Infinity;
+    const strongOrig = /[.!?…]\s*$/.test(String(origPieces[k] || "").trim());
+
+    let bestStrong = -1;
+    let bestStrongDist = Infinity;
+    let bestWeak = -1;
+    let bestWeakDist = Infinity;
+
     for (let pos = minIdx; pos <= maxIdx; pos++) {
-      if (punctRe.test(clean[pos - 1])) {
+      const chBefore = clean[pos - 1];
+      if (chBefore === "…" && clean[pos] === "…") continue;
+      if (strongPunctRe.test(chBefore)) {
         const d = Math.abs(pos - ideal);
-        if (d < bestDist) {
-          bestDist = d;
-          best = pos;
+        if (d < bestStrongDist) {
+          bestStrongDist = d;
+          bestStrong = pos;
+        }
+      } else if (weakPunctRe.test(chBefore)) {
+        const d = Math.abs(pos - ideal);
+        if (d < bestWeakDist) {
+          bestWeakDist = d;
+          bestWeak = pos;
         }
       }
     }
-    if (best < 0) best = Math.max(minIdx, Math.min(maxIdx, ideal));
+
+    let best = -1;
+    if (strongOrig && bestStrong >= 0) {
+      best = bestStrong;
+    } else if (bestStrong >= 0 && bestWeak >= 0) {
+      // Slightly prefer strong terminator when reasonably close to the ideal cut
+      best = bestStrongDist <= bestWeakDist + 5 ? bestStrong : bestWeak;
+    } else if (bestStrong >= 0) {
+      best = bestStrong;
+    } else if (bestWeak >= 0) {
+      best = bestWeak;
+    } else {
+      best = Math.max(minIdx, Math.min(maxIdx, ideal));
+    }
+
+    // Never cut inside an embedded Latin word / character name (e.g. "Dafne", "Alarcón")
+    if (isWordChar(clean[best - 1]) && isWordChar(clean[best])) {
+      const hardMin = prev + 2;
+      const hardMax = clean.length - 2 * (m - 1 - k);
+      let left = best;
+      while (left > hardMin && isWordChar(clean[left - 1]) && isWordChar(clean[left])) left--;
+      let right = best;
+      while (right < hardMax && isWordChar(clean[right - 1]) && isWordChar(clean[right])) right++;
+      const leftOk = left >= hardMin && !(isWordChar(clean[left - 1]) && isWordChar(clean[left]));
+      const rightOk = right <= hardMax && !(isWordChar(clean[right - 1]) && isWordChar(clean[right]));
+      if (leftOk && rightOk) {
+        best = Math.abs(best - left) <= Math.abs(right - best) ? left : right;
+      } else if (leftOk) {
+        best = left;
+      } else if (rightOk) {
+        best = right;
+      }
+    }
+
     splitPoints.push(best);
     prev = best;
   }
@@ -757,8 +825,9 @@ function splitZhProportionally(zhText, origPieces) {
  * @param {string[]} origLines
  * @param {Array<{id: string, turnId?: string, speaker?: string, orig: string, zh: string}>} scriptPairs
  * @param {Array<{start?: number, end?: number}> | null} [cueMeta]
+ * @param {{ usedIds?: Iterable<string>, startHintIdx?: number } | null} [options]
  */
-export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = null) {
+export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = null, options = null) {
   const total = Array.isArray(origLines) ? origLines.length : 0;
   const results = new Array(total).fill(null);
   if (total === 0 || !Array.isArray(scriptPairs) || scriptPairs.length === 0) {
@@ -814,11 +883,13 @@ export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = n
       if (isVerbatimSub && rank < 0.52) {
         rank = 0.52;
       }
-      // Gentle preference for unused pairs & forward chronological order on near-ties
-      if (p.ids.every((id) => usedIds.has(id))) rank -= 0.04;
+      // Stronger anti-reuse & forward chronological order across clips in the same episode
+      const allUsed = p.ids.every((id) => usedIds.has(id));
+      if (allUsed) rank -= 0.12;
       if (hintIdx >= 0) {
         const dist = p.idx - hintIdx;
-        if (dist >= 0 && dist <= 4) rank += 0.02;
+        if (dist >= 0 && dist <= 5) rank += 0.035;
+        else if (dist < -2 && allUsed) rank -= 0.04;
       }
       if (rank > bestRankScore) {
         bestRankScore = rank;
@@ -830,8 +901,8 @@ export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = n
     return best ? { pair: best, score: bestRawScore, metrics: bestMetrics } : null;
   };
 
-  const usedIds = new Set();
-  let lastMatchedPairIdx = -1;
+  const usedIds = new Set(options?.usedIds || []);
+  let lastMatchedPairIdx = Number.isInteger(options?.startHintIdx) ? options.startHintIdx : -1;
 
   let i = 0;
   while (i < total) {
@@ -847,7 +918,8 @@ export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = n
         turnId: "",
         speaker: "",
         scriptOrig: "",
-        scriptZh: ""
+        scriptZh: "",
+        pairIdx: -1
       };
       i++;
       continue;
@@ -855,7 +927,7 @@ export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = n
 
     const singleBest = findBestPair(foldedSingle, usedIds, lastMatchedPairIdx);
 
-    // Try 2-cue and 3-cue merged windows if adjacent cues are close in time (<= 1.2s)
+    // Try 2-cue and 3-cue merged windows if adjacent cues are close in time (<= 0.85s)
     let bestMerged = null;
     if (!singleBest || singleBest.score < 0.86) {
       for (let span = 2; span <= 3 && i + span <= total; span++) {
@@ -864,7 +936,7 @@ export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = n
           for (let g = 0; g < span - 1; g++) {
             const a = cueMeta[i + g];
             const b = cueMeta[i + g + 1];
-            if (a && b && Number.isFinite(a.end) && Number.isFinite(b.start) && b.start - a.end > 1.2) {
+            if (a && b && Number.isFinite(a.end) && Number.isFinite(b.start) && b.start - a.end > 0.85) {
               gapOk = false;
               break;
             }
@@ -883,7 +955,15 @@ export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = n
           (mergedLenOk || mergedCand.score >= 0.88) &&
           mergedCand.score > (singleBest?.score || 0) + 0.08
         ) {
-          const splitZh = splitZhProportionally(mergedCand.pair.zh, pieces);
+          const cueDurations = cueMeta
+            ? Array.from({ length: span }, (_, k) => {
+                const cm = cueMeta[i + k];
+                return cm && Number.isFinite(cm.start) && Number.isFinite(cm.end) && cm.end > cm.start
+                  ? cm.end - cm.start
+                  : 0;
+              })
+            : null;
+          const splitZh = splitZhProportionally(mergedCand.pair.zh, pieces, cueDurations);
           if (splitZh) {
             bestMerged = { span, cand: mergedCand, splitZh };
           }
@@ -905,7 +985,8 @@ export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = n
           turnId: cand.pair.turnId || cand.pair.id,
           speaker: cand.pair.speaker || "",
           scriptOrig: cand.pair.orig,
-          scriptZh: cand.pair.zh
+          scriptZh: cand.pair.zh,
+          pairIdx: cand.pair.idx
         };
       }
       i += span;
@@ -931,7 +1012,8 @@ export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = n
         turnId: singleBest.pair.turnId || singleBest.pair.id,
         speaker: singleBest.pair.speaker || "",
         scriptOrig: singleBest.pair.orig,
-        scriptZh: singleBest.pair.zh
+        scriptZh: singleBest.pair.zh,
+        pairIdx: singleBest.pair.idx
       };
     } else if (
       singleBest &&
@@ -947,7 +1029,8 @@ export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = n
         turnId: singleBest.pair.turnId || singleBest.pair.id,
         speaker: singleBest.pair.speaker || "",
         scriptOrig: singleBest.pair.orig,
-        scriptZh: singleBest.pair.zh
+        scriptZh: singleBest.pair.zh,
+        pairIdx: singleBest.pair.idx
       };
     } else {
       results[i] = {
@@ -959,7 +1042,8 @@ export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = n
         turnId: singleBest?.pair?.turnId || "",
         speaker: singleBest?.pair?.speaker || "",
         scriptOrig: singleBest?.pair?.orig || "",
-        scriptZh: singleBest?.pair?.zh || ""
+        scriptZh: singleBest?.pair?.zh || "",
+        pairIdx: singleBest?.pair?.idx ?? -1
       };
     }
     i++;

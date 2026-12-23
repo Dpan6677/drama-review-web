@@ -1,10 +1,10 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=30";
-import { pickNextTranslationTask } from "./translation-queue.js?v=30";
+import { extractAudio16kMono } from "./audio-extractor.js?v=31";
+import { pickNextTranslationTask } from "./translation-queue.js?v=31";
 import {
   extractTextFromDocxArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber
-} from "./script-matcher.js?v=30";
+} from "./script-matcher.js?v=31";
 import {
   translateLines,
   getLastTranslateStats,
@@ -16,8 +16,8 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=30";
-import { createTetrisModalController } from "./tetris-game.js?v=30";
+} from "./translator.js?v=31";
+import { createTetrisModalController } from "./tetris-game.js?v=31";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -40,7 +40,7 @@ import {
   exportToJianyingFromBrowser,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js";
+} from "./jianying-browser-exporter.js?v=31";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -811,7 +811,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=30", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=31", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1096,6 +1096,23 @@ async function processClip(
     }
 
     const scriptPairs = getScriptPairsForEpisode(ep);
+    const scriptUsedIds = new Set();
+    let scriptStartHintIdx = -1;
+    if (clipIdx > 0 && scriptPairs.length > 0) {
+      for (let prevIdx = 0; prevIdx < clipIdx; prevIdx++) {
+        const prevCues = ep.clips[prevIdx]?.cues;
+        if (!Array.isArray(prevCues)) continue;
+        for (const pc of prevCues) {
+          const sm = pc?.scriptMatch;
+          if (!sm || sm.status !== "matched") continue;
+          if (sm.scriptId) scriptUsedIds.add(sm.scriptId);
+          if (Array.isArray(sm.scriptIds)) sm.scriptIds.forEach((id) => scriptUsedIds.add(id));
+          if (Number.isInteger(sm.pairIdx) && sm.pairIdx > scriptStartHintIdx) {
+            scriptStartHintIdx = sm.pairIdx;
+          }
+        }
+      }
+    }
     const translated = await translateLines(
       origLines,
       targetLang,
@@ -1105,7 +1122,7 @@ async function processClip(
         }
       },
       sourceLang,
-      { cueMeta: rawCues, contextLines, scriptPairs }
+      { cueMeta: rawCues, contextLines, scriptPairs, scriptUsedIds, scriptStartHintIdx }
     );
 
     if (clip.needsRequeue) {
@@ -3500,23 +3517,56 @@ function splitLongSubtitleText(text, maxChars, isCjk) {
   const clean = text.replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim();
   if (clean.length <= maxChars) return [clean];
 
+  const isWordChar = (ch) => /[A-Za-zÀ-ÖØ-öø-ÿ0-9]/.test(ch || "");
   const parts = [];
   let rest = clean;
 
   while (rest.length > maxChars) {
     let splitAt = -1;
-    // Prefer natural pause punctuation near maxChars
     const minCut = Math.floor(maxChars * 0.45);
-    for (let i = Math.min(maxChars, rest.length - 1); i >= minCut; i--) {
-      const ch = rest[i];
-      if (isCjk ? /[，。！？；、\s]/.test(ch) : /[\s,.;!?]/.test(ch)) {
-        splitAt = i + 1;
-        break;
+    const upper = Math.min(maxChars, rest.length - 1);
+
+    if (isCjk) {
+      // Prefer strong sentence terminators before weak pauses
+      for (let i = upper; i >= minCut; i--) {
+        if (/[。！？；]/.test(rest[i])) {
+          splitAt = i + 1;
+          break;
+        }
+      }
+      if (splitAt <= 0) {
+        for (let i = upper; i >= minCut; i--) {
+          if (/[，、\s]/.test(rest[i])) {
+            splitAt = i + 1;
+            break;
+          }
+        }
+      }
+    } else {
+      for (let i = upper; i >= minCut; i--) {
+        if (/[\s,.;!?]/.test(rest[i])) {
+          splitAt = i + 1;
+          break;
+        }
       }
     }
+
     if (splitAt <= 0) {
       splitAt = maxChars;
+      // Avoid cutting inside an embedded Latin word / character name
+      if (isWordChar(rest[splitAt - 1]) && isWordChar(rest[splitAt])) {
+        let left = splitAt;
+        while (left > minCut && isWordChar(rest[left - 1]) && isWordChar(rest[left])) left--;
+        let right = splitAt;
+        while (right < rest.length - 1 && isWordChar(rest[right - 1]) && isWordChar(rest[right])) right++;
+        if (left >= minCut && !(isWordChar(rest[left - 1]) && isWordChar(rest[left]))) {
+          splitAt = left;
+        } else if (right < rest.length - 1 && right <= maxChars + 8) {
+          splitAt = right;
+        }
+      }
     }
+
     const head = rest.slice(0, splitAt).trim();
     if (head) parts.push(head);
     rest = rest.slice(splitAt).trim();
@@ -3530,10 +3580,27 @@ function buildJianyingCues(rawCues, targetLang, jianyingOptimize) {
   const maxChars = isCjkTarget ? 16 : 38;
   const out = [];
 
-  for (const c of rawCues) {
-    let txt = (c.text || "").trim();
-    if (!txt) continue;
+  // Pre-sort and clamp raw cues so adjacent cues never overlap before splitting
+  const normalizedRaw = (rawCues || [])
+    .map((c, idx) => ({
+      startMs: Math.max(0, Math.round(Number(c?.startMs) || 0)),
+      endMs: Math.max(0, Math.round(Number(c?.endMs) || 0)),
+      text: String(c?.text || "").trim(),
+      idx
+    }))
+    .filter((c) => c.text)
+    .sort((a, b) => a.startMs - b.startMs || a.idx - b.idx);
 
+  for (let i = 0; i < normalizedRaw.length; i++) {
+    const cur = normalizedRaw[i];
+    if (cur.endMs <= cur.startMs) cur.endMs = cur.startMs + 250;
+    if (i + 1 < normalizedRaw.length && cur.endMs > normalizedRaw[i + 1].startMs) {
+      cur.endMs = Math.max(cur.startMs + 150, normalizedRaw[i + 1].startMs);
+    }
+  }
+
+  for (const c of normalizedRaw) {
+    let txt = c.text;
     if (!jianyingOptimize) {
       out.push({ startMs: c.startMs, endMs: c.endMs, text: txt });
       continue;
@@ -3542,28 +3609,42 @@ function buildJianyingCues(rawCues, targetLang, jianyingOptimize) {
     txt = txt.replace(/[，。、；：,.;:]+$/g, "").trim();
     if (!txt) continue;
 
-    const pieces = splitLongSubtitleText(txt, maxChars, isCjkTarget).map((p) =>
-      p.replace(/[，。、；：,.;:]+$/g, "").trim()
-    ).filter(Boolean);
+    const pieces = splitLongSubtitleText(txt, maxChars, isCjkTarget)
+      .map((p) => p.replace(/[，。、；：,.;:]+$/g, "").trim())
+      .filter(Boolean);
 
     if (pieces.length <= 1) {
       out.push({ startMs: c.startMs, endMs: c.endMs, text: pieces[0] || txt });
       continue;
     }
 
+    // Distribute durations strictly inside c.startMs .. c.endMs so pieces never spill forward
     const totalChars = pieces.reduce((sum, p) => sum + p.length, 0) || 1;
-    const totalDur = Math.max(400, c.endMs - c.startMs);
+    const totalDur = Math.max(pieces.length * 80, c.endMs - c.startMs);
+    const minPieceDur = Math.min(200, Math.floor(totalDur / pieces.length));
     let cursorMs = c.startMs;
 
     pieces.forEach((p, idx) => {
       const isLast = idx === pieces.length - 1;
-      const sliceDur = isLast
-        ? Math.max(200, c.endMs - cursorMs)
-        : Math.max(250, Math.round((totalDur * p.length) / totalChars));
-      const pieceEnd = isLast ? c.endMs : Math.min(c.endMs, cursorMs + sliceDur);
-      out.push({ startMs: cursorMs, endMs: Math.max(cursorMs + 200, pieceEnd), text: p });
+      const remainingPieces = pieces.length - 1 - idx;
+      const maxAllowedEnd = c.endMs - remainingPieces * minPieceDur;
+      const rawSliceDur = Math.round((totalDur * p.length) / totalChars);
+      const pieceEnd = isLast
+        ? c.endMs
+        : Math.max(cursorMs + minPieceDur, Math.min(maxAllowedEnd, cursorMs + rawSliceDur));
+      out.push({ startMs: cursorMs, endMs: Math.max(cursorMs + 80, pieceEnd), text: p });
       cursorMs = pieceEnd;
     });
+  }
+
+  // Final strict monotonic non-overlapping clamp pass
+  for (let i = 0; i < out.length - 1; i++) {
+    if (out[i].endMs > out[i + 1].startMs) {
+      out[i].endMs = Math.max(out[i].startMs + 80, out[i + 1].startMs);
+      if (out[i + 1].startMs < out[i].endMs) {
+        out[i + 1].startMs = out[i].endMs;
+      }
+    }
   }
 
   return out;
@@ -3608,18 +3689,24 @@ async function prepareEpisodeCuesForExport(ep, { includeVideoDimensions = false 
   const sourceLang = el.selLang.value || "auto";
 
   // Retry any cue that failed translation before exporting
+  const epScriptPairs = getScriptPairsForEpisode(ep);
   for (const clip of ep.clips) {
     const failedIndices = [];
     const retryLines = [];
+    const retryMeta = [];
     (clip.cues || []).forEach((c, idx) => {
       if (!hasReadableTargetText(c.tr, c.orig, targetLang)) {
         failedIndices.push(idx);
         retryLines.push(c.orig);
+        retryMeta.push({ start: c.start, end: c.end });
       }
     });
     if (retryLines.length > 0) {
       resetChannelHealth();
-      const retried = await translateLines(retryLines, targetLang, null, sourceLang);
+      const retried = await translateLines(retryLines, targetLang, null, sourceLang, {
+        cueMeta: retryMeta,
+        scriptPairs: epScriptPairs
+      });
       failedIndices.forEach((cueIdx, rIdx) => {
         const val = retried[rIdx] || "";
         if (hasReadableTargetText(val, clip.cues[cueIdx].orig, targetLang)) {
@@ -3638,10 +3725,18 @@ async function prepareEpisodeCuesForExport(ep, { includeVideoDimensions = false 
     const clipDurMs = Math.round((clip.duration || 0) * 1000);
     const effectiveClipLimitMs = clipDurMs > 0 ? clipDurMs : Infinity;
     let maxCueEndMs = 0;
-
-    for (const c of clip.cues || []) {
+    const clipCues = clip.cues || [];
+    const clipEffRanges = clipCues.map((c) => {
       const eff = getEffectiveCueRange(c, effectiveClipLimitMs);
       if (eff.endMs > maxCueEndMs) maxCueEndMs = eff.endMs;
+      return eff;
+    });
+
+    const effectiveDurMs = clipDurMs > 0 ? clipDurMs : Math.max(1000, maxCueEndMs);
+
+    for (let i = 0; i < clipCues.length; i++) {
+      const c = clipCues[i];
+      const eff = clipEffRanges[i];
       if (!c.tr && targetLang.startsWith("zh")) {
         omittedForeignCount++;
         continue;
@@ -3649,14 +3744,15 @@ async function prepareEpisodeCuesForExport(ep, { includeVideoDimensions = false 
       const outText = (c.tr || (!targetLang.startsWith("zh") ? c.orig : "")).trim();
       if (!outText) continue;
 
-      mergedRawCues.push({
-        startMs: offsetMs + eff.startMs,
-        endMs: offsetMs + Math.max(eff.startMs + 300, eff.endMs),
-        text: outText
-      });
+      const nextStartMs = i + 1 < clipEffRanges.length ? clipEffRanges[i + 1].startMs : Infinity;
+      const startMs = offsetMs + eff.startMs;
+      const maxEndLocal = Math.min(effectiveDurMs, nextStartMs);
+      const endLocal = Math.min(maxEndLocal, Math.max(eff.startMs + 200, eff.endMs));
+      const endMs = offsetMs + Math.max(eff.startMs + 100, endLocal);
+
+      mergedRawCues.push({ startMs, endMs, text: outText });
     }
 
-    const effectiveDurMs = clipDurMs > 0 ? clipDurMs : Math.max(1000, maxCueEndMs);
     clipsWithMeta.push({
       displayName: clip.name,
       file: clip.file,
@@ -3664,7 +3760,7 @@ async function prepareEpisodeCuesForExport(ep, { includeVideoDimensions = false 
       width: clip.videoWidth || 1080,
       height: clip.videoHeight || 1920
     });
-    offsetMs += clipDurMs > 0 ? clipDurMs : maxCueEndMs;
+    offsetMs += effectiveDurMs;
   }
 
   const finalCues = buildJianyingCues(mergedRawCues, targetLang, el.chkJianying.checked);

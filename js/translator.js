@@ -1,4 +1,4 @@
-import { alignCuesWithBilingualScript } from "./script-matcher.js?v=30";
+import { alignCuesWithBilingualScript } from "./script-matcher.js?v=31";
 
 const CACHE_KEY = "drama_pure_trans_cache_v4";
 const LLM_CONFIG_KEY = "drama_cloud_llm_config_v1";
@@ -942,7 +942,15 @@ export async function translateLines(
   const targetBase = String(targetLang || "zh-CN").split(/[-_]/)[0].toLowerCase();
   const scriptPairs = Array.isArray(options?.scriptPairs) ? options.scriptPairs : [];
   if (scriptPairs.length > 0 && targetBase === "zh") {
-    const matches = alignCuesWithBilingualScript(normOrigs, scriptPairs, options?.cueMeta || null);
+    const matches = alignCuesWithBilingualScript(
+      normOrigs,
+      scriptPairs,
+      options?.cueMeta || null,
+      {
+        usedIds: options?.scriptUsedIds,
+        startHintIdx: options?.scriptStartHintIdx
+      }
+    );
     lastTranslateStats.scriptMatches = matches;
     for (let i = 0; i < total; i++) {
       const m = matches[i];
