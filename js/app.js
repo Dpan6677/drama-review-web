@@ -1,10 +1,11 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=34";
-import { pickNextTranslationTask } from "./translation-queue.js?v=34";
+import { extractAudio16kMono } from "./audio-extractor.js?v=35";
+import { pickNextTranslationTask } from "./translation-queue.js?v=35";
 import {
   extractTextFromDocxArrayBuffer,
+  extractTextFromPdfArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber
-} from "./script-matcher.js?v=34";
+} from "./script-matcher.js?v=35";
 import {
   translateLines,
   getLastTranslateStats,
@@ -16,16 +17,18 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=34";
-import { createTetrisModalController } from "./tetris-game.js?v=34";
+} from "./translator.js?v=35";
+import { createTetrisModalController } from "./tetris-game.js?v=35";
 import {
-  parseDroppedItemsMulti,
+  parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
   parseFileListMulti,
   parseSrtOrVtt,
   buildClipsFromFiles,
-  naturalCompare
-} from "./folder-parser.js";
+  naturalCompare,
+  isScriptFileName,
+  pickBestScriptFile
+} from "./folder-parser.js?v=35";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -41,7 +44,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=34";
+} from "./jianying-browser-exporter.js?v=35";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -351,7 +354,8 @@ const state = {
   pendingHistoryResumeName: "",
   bilingualScript: null,
   scriptsByDrama: new Map(),
-  lastImportedScript: null
+  lastImportedScript: null,
+  scriptImportedInSession: false
 };
 
 const DEFAULT_EMPTY_TITLE = "丢入总文件夹，再把任意一集文件夹拖到播放框里";
@@ -816,7 +820,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=34", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=35", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1487,7 +1491,7 @@ function updateScriptButtonUi() {
     el.btnScriptCompare.textContent = "📖 双语剧本";
     el.btnScriptCompare.classList.remove("btn-active");
     el.btnScriptCompare.title =
-      "导入双语剧本 (.docx / .txt) 自动按集对照：人物按剧本念直接采用原版地道中文，念错或漏句自动标黄提醒（纯浏览器本地解析，免费可用）";
+      "导入双语剧本 (.docx / .pdf / .txt) 自动按集对照：人物按剧本念直接采用原版地道中文，念错或漏句自动标黄提醒（纯浏览器本地解析，免费可用）";
   }
 }
 
@@ -1500,23 +1504,27 @@ function loadScriptForDrama(dramaName = state.rootName) {
   }
 
   let loaded = null;
-  try {
-    const raw =
-      localStorage.getItem(getScriptStorageKey(dramaName)) ||
-      (dramaName ? localStorage.getItem(getScriptStorageKey("")) : null);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.episodes && parsed.totalEpisodes > 0) {
-        loaded = parsed;
-      }
-    }
-  } catch {
-    loaded = null;
-  }
-
-  // Fallback to in-memory script imported before loading the drama folder (even if localStorage quota is full)
-  if (!loaded && state.lastImportedScript) {
+  if (state.scriptImportedInSession && state.lastImportedScript) {
     loaded = state.lastImportedScript;
+  } else {
+    try {
+      const raw =
+        localStorage.getItem(getScriptStorageKey(dramaName)) ||
+        (dramaName ? localStorage.getItem(getScriptStorageKey("")) : null);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.episodes && parsed.totalEpisodes > 0) {
+          loaded = parsed;
+        }
+      }
+    } catch {
+      loaded = null;
+    }
+
+    // Fallback to in-memory script imported before loading the drama folder (even if localStorage quota is full)
+    if (!loaded && state.lastImportedScript) {
+      loaded = state.lastImportedScript;
+    }
   }
 
   state.bilingualScript = loaded;
@@ -1530,6 +1538,7 @@ function saveScriptForDrama(parsedScript, dramaName = state.rootName) {
   const keyName = String(dramaName || "").trim() || "__default";
   state.bilingualScript = parsedScript;
   state.lastImportedScript = parsedScript;
+  state.scriptImportedInSession = true;
   state.scriptsByDrama.set(keyName, parsedScript);
   state.scriptsByDrama.set("__default", parsedScript);
   try {
@@ -1547,6 +1556,7 @@ function clearScriptForCurrentDrama() {
   const keyName = String(state.rootName || "").trim() || "__default";
   state.bilingualScript = null;
   state.lastImportedScript = null;
+  state.scriptImportedInSession = false;
   state.scriptsByDrama.delete(keyName);
   state.scriptsByDrama.delete("__default");
   try {
@@ -1586,25 +1596,45 @@ function getScriptPairsForEpisode(ep) {
   return epObj && Array.isArray(epObj.pairs) ? epObj.pairs : [];
 }
 
-async function importBilingualScriptFile(file) {
-  if (!file) return;
+async function importBilingualScriptFile(
+  file,
+  { openModalIfNoEpisode = false, silentNoMatch = false } = {}
+) {
+  if (!file) return false;
   try {
     const name = file.name || "双语剧本";
+    if (/\.doc$/i.test(name)) {
+      if (!silentNoMatch) {
+        showToast("暂不直接支持旧版 .doc 二进制格式，请用 Word 或 WPS 另存为 .docx 后再导入", 5200);
+      }
+      return false;
+    }
+
     let rawText = "";
     if (/\.docx$/i.test(name)) {
       const ab = await file.arrayBuffer();
       rawText = await extractTextFromDocxArrayBuffer(ab);
+    } else if (/\.pdf$/i.test(name)) {
+      showToast(`正在本地解析 PDF 剧本「${name}」，请稍候...`, 6000);
+      const ab = await file.arrayBuffer();
+      rawText = await extractTextFromPdfArrayBuffer(ab, (pageNum, totalPages) => {
+        if (totalPages >= 8 && (pageNum === 1 || pageNum % 5 === 0 || pageNum === totalPages)) {
+          showToast(`正在解析 PDF 剧本：${pageNum} / ${totalPages} 页...`, 4000);
+        }
+      });
     } else {
       rawText = await file.text();
     }
 
     const parsed = parseBilingualScriptText(rawText, name);
     if (!parsed || parsed.totalPairs === 0) {
-      showToast(
-        parsed?.monolingualHint || "未在文件中识别出中/外双语对照台词，请确认文件包含中文与外语对白",
-        5200
-      );
-      return;
+      if (!silentNoMatch) {
+        showToast(
+          parsed?.monolingualHint || "未在文件中识别出中/外双语对照台词，请确认文件包含中文与外语对白",
+          5200
+        );
+      }
+      return false;
     }
 
     saveScriptForDrama(parsed, state.rootName);
@@ -1634,9 +1664,16 @@ async function importBilingualScriptFile(file) {
       }
     } else {
       showToast(`📖 已导入《${parsed.title}》（共 ${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句${fmtTip}）`, 4500);
+      if (openModalIfNoEpisode && !ep) {
+        openScriptModal();
+      }
     }
+    return true;
   } catch (err) {
-    showToast(`剧本解析失败：${err?.message || err}`, 4200);
+    if (!silentNoMatch) {
+      showToast(`剧本解析失败：${err?.message || err}`, 5000);
+    }
+    return false;
   }
 }
 
@@ -1647,11 +1684,11 @@ function renderScriptModal() {
 
   if (!sc || sc.totalEpisodes === 0) {
     el.scriptModalSummary.innerHTML =
-      "支持导入 <code>.docx</code> 或 <code>.txt</code> 中西/中英双语剧本（纯本地解析，不上传）。<br />导入后：视频台词与本集剧本高度吻合时<b>直接采用剧本原版中文</b>（零机翻味）；若 AI 视频念错/乱编，会<b>如实翻译并标黄提醒「⚠️ 偏离」</b>，并列出本集疑似漏念的台词。";
+      "支持导入 <code>.docx</code>、<code>.pdf</code>、<code>.txt</code> 或 <code>.md</code> 中西/中英双语剧本（纯本地解析，不上传）。<br />导入后：视频台词与本集剧本高度吻合时<b>直接采用剧本原版中文</b>（零机翻味）；若 AI 视频念错/乱编，会<b>如实翻译并标黄提醒「⚠️ 偏离」</b>，并列出本集疑似漏念的台词。";
     el.btnApplyScriptToEp.style.display = "none";
     el.btnClearScript.style.display = "none";
     el.scriptModalList.innerHTML =
-      '<div style="color:var(--muted); text-align:center; padding:18px 8px; font-size:12.5px;">尚未导入双语剧本（也可直接把 .docx 或 .txt 双语剧本拖进网页窗口）</div>';
+      '<div style="color:var(--muted); text-align:center; padding:18px 8px; font-size:12.5px;">尚未导入双语剧本（也可直接把 .docx / .pdf / .txt 双语剧本拖进网页窗口，或随视频文件夹一起拖入）</div>';
     return;
   }
 
@@ -2188,6 +2225,10 @@ async function pickRootFolder() {
       const dramas = await parseDirectoryHandleMulti(dirHandle);
       const isSingleEp = dramas.length === 1 && dramas[0].episodes.length === 1;
       await addOrUpdateDramas(dramas, { autoPlayFirst: isSingleEp, autoTranslateFirst: isSingleEp });
+      const activeBatch = dramas.find((d) => d.name === state.rootName) || dramas[0];
+      if (activeBatch?.scriptFile) {
+        await importBilingualScriptFile(activeBatch.scriptFile, { silentNoMatch: true });
+      }
       return;
     } catch (err) {
       if (err && err.name === "AbortError") return;
@@ -4335,7 +4376,7 @@ function bindDragAndDrop() {
     const insidePlayer = Boolean(e.target && el.videoWrap.contains(e.target));
     el.dropOverlayTitle.textContent = insidePlayer
       ? "松开鼠标：载入并立即播放"
-      : "松开鼠标：按文件夹结构载入全部分集";
+      : "松开鼠标：载入分集文件夹或双语剧本 (.docx / .pdf / .txt)";
     el.dropOverlay.classList.add("show");
   });
 
@@ -4359,21 +4400,22 @@ function bindDragAndDrop() {
     el.dropOverlay.classList.remove("show");
 
     const droppedOnPlayer = Boolean(e.target && el.videoWrap.contains(e.target));
-    const dtFiles = Array.from(e.dataTransfer?.files || []);
-    if (
-      dtFiles.length === 1 &&
-      /\.(docx|txt|md)$/i.test(dtFiles[0].name || "") &&
-      !dtFiles[0].type?.startsWith("video/")
-    ) {
-      await importBilingualScriptFile(dtFiles[0]);
+    const { dramas, scriptFiles } = await parseDroppedItemsWithScripts(e.dataTransfer);
+    if (dramas.length === 0 && scriptFiles.length > 0) {
+      const bestScript = pickBestScriptFile(scriptFiles) || scriptFiles[0];
+      await importBilingualScriptFile(bestScript, { openModalIfNoEpisode: true });
       return;
     }
-    const dramas = await parseDroppedItemsMulti(e.dataTransfer);
     const isSingleEp = dramas.length === 1 && dramas[0].episodes.length === 1;
     await addOrUpdateDramas(dramas, {
       autoPlayFirst: droppedOnPlayer || isSingleEp,
       autoTranslateFirst: droppedOnPlayer || isSingleEp
     });
+    const activeBatch = dramas.find((d) => d.name === state.rootName) || dramas[0];
+    const autoScript = activeBatch?.scriptFile || pickBestScriptFile(scriptFiles);
+    if (autoScript) {
+      await importBilingualScriptFile(autoScript, { silentNoMatch: true });
+    }
   });
 }
 
@@ -4406,15 +4448,33 @@ function bindEvents() {
         preferredEpisodeName: preferredEp,
         autoTranslateFirst: isSingleEp
       });
+      const activeBatch = dramas.find((d) => d.name === state.rootName) || dramas[0];
+      if (activeBatch?.scriptFile) {
+        await importBilingualScriptFile(activeBatch.scriptFile, { silentNoMatch: true });
+      }
       el.inputRootFolder.value = "";
     }
   });
 
   el.inputFiles.addEventListener("change", async () => {
     if (el.inputFiles.files && el.inputFiles.files.length > 0) {
-      const firstName = el.inputFiles.files[0].name.replace(/\.[^.]+$/, "");
-      const dramas = parseFileListMulti(el.inputFiles.files, `单集片段_${firstName}`);
+      const files = Array.from(el.inputFiles.files);
+      const scriptOnly = files.every((f) => isScriptFileName(f.name));
+      if (scriptOnly) {
+        const bestScript = pickBestScriptFile(files) || files[0];
+        await importBilingualScriptFile(bestScript, { openModalIfNoEpisode: true });
+        el.inputFiles.value = "";
+        return;
+      }
+      const scriptFiles = files.filter((f) => isScriptFileName(f.name));
+      const firstMedia = files.find((f) => !isScriptFileName(f.name)) || files[0];
+      const firstName = firstMedia.name.replace(/\.[^.]+$/, "");
+      const dramas = parseFileListMulti(files, `单集片段_${firstName}`);
       await addOrUpdateDramas(dramas, { autoPlayFirst: true, autoTranslateFirst: true });
+      const autoScript = pickBestScriptFile(scriptFiles);
+      if (autoScript) {
+        await importBilingualScriptFile(autoScript, { silentNoMatch: true });
+      }
       el.inputFiles.value = "";
     }
   });

@@ -39,36 +39,253 @@ export function extractEpisodeNumber(label) {
   m = s.match(/(?:^|[\s_\-【\[(])(?:ep|episode|episodio|cap[ií]tulo|e)\s*\.?\s*(\d{1,3})(?=$|[\s_\-】\])：:.])/i);
   if (m) return parseInt(m[1], 10);
 
-  m = s.match(/^0*(\d{1,3})(?:$|[\s_\-集])/);
+  m = s.match(/(?:^|[\s_\-【\[(])s\d{1,2}\s*e\s*0*(\d{1,3})(?=$|[\s_\-】\])：:.])/i);
   if (m) return parseInt(m[1], 10);
+
+  m = s.match(/^0*(\d{1,3})(?:$|[\s_\-.\u3001\u00B7集话回幕])/);
+  if (m) return parseInt(m[1], 10);
+
+  if (!/(?:p|fps|bit|mb|kb|s|秒)$/i.test(s)) {
+    m = s.match(/(?:^|[\s_\-])0*(\d{1,3})$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n >= 1 && n <= 300) return n;
+    }
+  }
 
   return null;
 }
 
-/* ---------------- Pure Browser/Node DOCX Extractor (Zero Dependencies) ---------------- */
+/* ---------------- Pure Browser/Node DOCX & PDF Extractors ---------------- */
+// Self-contained RFC 1951 raw DEFLATE decoder for older browsers / built-in WebViews lacking DecompressionStream("deflate-raw")
+const _INFLATE_LEN_BASE = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+  35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+];
+const _INFLATE_LEN_EXTRA = [
+  0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+  3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+];
+const _INFLATE_DIST_BASE = [
+  1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+  257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+];
+const _INFLATE_DIST_EXTRA = [
+  0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+  7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+];
+const _INFLATE_CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+function _buildHuffTable(lengths, count) {
+  let maxLen = 0;
+  for (let i = 0; i < count; i++) {
+    if (lengths[i] > maxLen) maxLen = lengths[i];
+  }
+  if (maxLen === 0) return { maxLen: 0, tables: [] };
+
+  const blCount = new Int32Array(maxLen + 1);
+  for (let i = 0; i < count; i++) {
+    const l = lengths[i];
+    if (l > 0) blCount[l]++;
+  }
+
+  const nextCode = new Int32Array(maxLen + 1);
+  let code = 0;
+  for (let bits = 1; bits <= maxLen; bits++) {
+    code = (code + blCount[bits - 1]) << 1;
+    nextCode[bits] = code;
+  }
+
+  // Group symbols by bit-length in reverse-bit order or direct MSB lookup via flat array
+  const size = 1 << maxLen;
+  const table = new Int32Array(size); // packs (symbol << 5) | len, or -1
+  table.fill(-1);
+
+  for (let sym = 0; sym < count; sym++) {
+    const len = lengths[sym];
+    if (len === 0) continue;
+    const c = nextCode[len]++;
+    // Reverse bits so LSB-first stream reading can index directly
+    let rev = 0;
+    for (let b = 0; b < len; b++) {
+      rev = (rev << 1) | ((c >> b) & 1);
+    }
+    const step = 1 << len;
+    const entry = (sym << 5) | len;
+    for (let idx = rev; idx < size; idx += step) {
+      table[idx] = entry;
+    }
+  }
+  return { maxLen, mask: size - 1, table };
+}
+
+export function inflateRawPureJs(src) {
+  const bytes = src instanceof Uint8Array ? src : new Uint8Array(src);
+  let bytePos = 0;
+  let bitBuf = 0;
+  let bitCnt = 0;
+
+  let out = new Uint8Array(Math.max(4096, bytes.length * 3));
+  let outLen = 0;
+
+  const ensureOut = (need) => {
+    if (outLen + need <= out.length) return;
+    let nextCap = out.length * 2;
+    while (nextCap < outLen + need) nextCap *= 2;
+    const next = new Uint8Array(nextCap);
+    next.set(out.subarray(0, outLen));
+    out = next;
+  };
+
+  const fillBits = (need) => {
+    while (bitCnt < need) {
+      if (bytePos >= bytes.length) break;
+      bitBuf |= bytes[bytePos++] << bitCnt;
+      bitCnt += 8;
+    }
+  };
+
+  const readBits = (n) => {
+    if (n === 0) return 0;
+    fillBits(n);
+    const val = bitBuf & ((1 << n) - 1);
+    bitBuf >>>= n;
+    bitCnt -= n;
+    return val;
+  };
+
+  const decodeSym = (h) => {
+    fillBits(h.maxLen);
+    const entry = h.table[bitBuf & h.mask];
+    if (entry < 0) throw new Error("DEFLATE Huffman 数据损坏");
+    const len = entry & 31;
+    if (len > bitCnt) throw new Error("DEFLATE 数据意外截断");
+    bitBuf >>>= len;
+    bitCnt -= len;
+    return entry >>> 5;
+  };
+
+  let fixedLit = null;
+  let fixedDist = null;
+  const getFixedTables = () => {
+    if (!fixedLit) {
+      const litLens = new Uint8Array(288);
+      litLens.fill(8, 0, 144);
+      litLens.fill(9, 144, 256);
+      litLens.fill(7, 256, 280);
+      litLens.fill(8, 280, 288);
+      fixedLit = _buildHuffTable(litLens, 288);
+      const distLens = new Uint8Array(32);
+      distLens.fill(5, 0, 32);
+      fixedDist = _buildHuffTable(distLens, 32);
+    }
+    return { lit: fixedLit, dist: fixedDist };
+  };
+
+  let bfinal = 0;
+  while (!bfinal) {
+    bfinal = readBits(1);
+    const btype = readBits(2);
+
+    if (btype === 0) {
+      // Stored (uncompressed) block
+      bitBuf = 0;
+      bitCnt = 0;
+      if (bytePos + 4 > bytes.length) throw new Error("DEFLATE Stored 块越界");
+      const len = bytes[bytePos] | (bytes[bytePos + 1] << 8);
+      const nlen = bytes[bytePos + 2] | (bytes[bytePos + 3] << 8);
+      bytePos += 4;
+      if ((len ^ nlen) !== 0xffff) throw new Error("DEFLATE Stored 长度校验失败");
+      if (bytePos + len > bytes.length) throw new Error("DEFLATE Stored 数据截断");
+      ensureOut(len);
+      out.set(bytes.subarray(bytePos, bytePos + len), outLen);
+      outLen += len;
+      bytePos += len;
+      continue;
+    }
+
+    let litTable;
+    let distTable;
+    if (btype === 1) {
+      const ft = getFixedTables();
+      litTable = ft.lit;
+      distTable = ft.dist;
+    } else if (btype === 2) {
+      const hlit = readBits(5) + 257;
+      const hdist = readBits(5) + 1;
+      const hclen = readBits(4) + 4;
+      const clLens = new Uint8Array(19);
+      for (let i = 0; i < hclen; i++) {
+        clLens[_INFLATE_CL_ORDER[i]] = readBits(3);
+      }
+      const clTable = _buildHuffTable(clLens, 19);
+      const allLens = new Uint8Array(hlit + hdist);
+      let idx = 0;
+      while (idx < hlit + hdist) {
+        const sym = decodeSym(clTable);
+        if (sym < 16) {
+          allLens[idx++] = sym;
+        } else if (sym === 16) {
+          if (idx === 0) throw new Error("DEFLATE 重复码越界");
+          const rep = readBits(2) + 3;
+          const prev = allLens[idx - 1];
+          for (let r = 0; r < rep && idx < hlit + hdist; r++) allLens[idx++] = prev;
+        } else if (sym === 17) {
+          const rep = readBits(3) + 3;
+          for (let r = 0; r < rep && idx < hlit + hdist; r++) allLens[idx++] = 0;
+        } else if (sym === 18) {
+          const rep = readBits(7) + 11;
+          for (let r = 0; r < rep && idx < hlit + hdist; r++) allLens[idx++] = 0;
+        } else {
+          throw new Error("DEFLATE 非法码长符号");
+        }
+      }
+      litTable = _buildHuffTable(allLens.subarray(0, hlit), hlit);
+      distTable = _buildHuffTable(allLens.subarray(hlit, hlit + hdist), hdist);
+    } else {
+      throw new Error("DEFLATE 无效块类型");
+    }
+
+    while (true) {
+      const sym = decodeSym(litTable);
+      if (sym < 256) {
+        ensureOut(1);
+        out[outLen++] = sym;
+      } else if (sym === 256) {
+        break;
+      } else {
+        const lIdx = sym - 257;
+        if (lIdx >= _INFLATE_LEN_BASE.length) throw new Error("DEFLATE 非法长度码");
+        const copyLen = _INFLATE_LEN_BASE[lIdx] + readBits(_INFLATE_LEN_EXTRA[lIdx]);
+        const dSym = decodeSym(distTable);
+        if (dSym >= _INFLATE_DIST_BASE.length) throw new Error("DEFLATE 非法距离码");
+        const dist = _INFLATE_DIST_BASE[dSym] + readBits(_INFLATE_DIST_EXTRA[dSym]);
+        if (dist > outLen) throw new Error("DEFLATE 距离越界");
+        ensureOut(copyLen);
+        for (let k = 0; k < copyLen; k++) {
+          out[outLen] = out[outLen - dist];
+          outLen++;
+        }
+      }
+    }
+  }
+
+  return out.subarray(0, outLen);
+}
+
 async function inflateRawBytes(compressedUint8) {
   if (typeof DecompressionStream !== "undefined") {
-    const ds = new DecompressionStream("deflate-raw");
-    const writer = ds.writable.getWriter();
-    writer.write(compressedUint8);
-    writer.close();
-    const chunks = [];
-    const reader = ds.readable.getReader();
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) chunks.push(value);
+    try {
+      const stream = new Blob([compressedUint8])
+        .stream()
+        .pipeThrough(new DecompressionStream("deflate-raw"));
+      const ab = await new Response(stream).arrayBuffer();
+      return new Uint8Array(ab);
+    } catch {
+      // Fall back to pure-JS RFC 1951 inflate for older/embedded browsers
     }
-    const totalLen = chunks.reduce((acc, c) => acc + c.byteLength, 0);
-    const out = new Uint8Array(totalLen);
-    let off = 0;
-    for (const c of chunks) {
-      out.set(c, off);
-      off += c.byteLength;
-    }
-    return out;
   }
-  throw new Error("当前浏览器不支持 DecompressionStream，请另存为 .txt 导入");
+  return inflateRawPureJs(compressedUint8);
 }
 
 function decodeXmlEntities(str) {
@@ -84,6 +301,32 @@ function decodeXmlEntities(str) {
 
 export async function extractTextFromDocxArrayBuffer(arrayBuffer) {
   const bytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
+
+  // Detect legacy Word .doc (OLE2 CFB) or mislabeled PDF before scanning ZIP directory
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0xd0 &&
+    bytes[1] === 0xcf &&
+    bytes[2] === 0x11 &&
+    bytes[3] === 0xe0 &&
+    bytes[4] === 0xa1 &&
+    bytes[5] === 0xb1 &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0xe1
+  ) {
+    throw new Error("检测到旧版 Word (.doc) 二进制格式，请用 Word 或 WPS 另存为 .docx 后再导入");
+  }
+  if (
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2d
+  ) {
+    throw new Error("该文件实际是 PDF 格式，请保持 .pdf 后缀导入");
+  }
+
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
   // Locate ZIP End of Central Directory (PK\x05\x06)
@@ -108,6 +351,9 @@ export async function extractTextFromDocxArrayBuffer(arrayBuffer) {
   const cdOffset = view.getUint32(eocdPos + 16, true);
   const decoder = new TextDecoder("utf-8");
 
+  let targetEntry = null;
+  let fallbackEntry = null;
+
   let p = cdOffset;
   const cdEnd = Math.min(bytes.length, cdOffset + cdSize);
   while (p + 46 <= cdEnd) {
@@ -126,67 +372,168 @@ export async function extractTextFromDocxArrayBuffer(arrayBuffer) {
     const commentLen = view.getUint16(p + 32, true);
     const localOff = view.getUint32(p + 42, true);
 
-    const name = decoder.decode(bytes.subarray(p + 46, p + 46 + nameLen));
-    if (name === "word/document.xml") {
-      const lNameLen = view.getUint16(localOff + 26, true);
-      const lExtraLen = view.getUint16(localOff + 28, true);
-      const dataStart = localOff + 30 + lNameLen + lExtraLen;
-      const compSlice = bytes.subarray(dataStart, dataStart + compSize);
-      const xmlBytes = compMethod === 8 ? await inflateRawBytes(compSlice) : compSlice;
-      const xml = decoder.decode(xmlBytes);
-
-      const blocks = [];
-      const extractParagraphText = (pInner) => {
-        const inner = pInner
-          .replace(/<w:tab\b[^>]*\/>/g, "\t")
-          .replace(/<w:br\b[^>]*\/>/g, "\n")
-          .replace(/<[^>]+>/g, "");
-        return decodeXmlEntities(inner).trim();
-      };
-      // Walk Word tables (<w:tbl>) and top-level paragraphs (<w:p>) in exact document order
-      const tokenRe = /<w:tbl\b[^>]*>[\s\S]*?<\/w:tbl>|<w:p\b[^>]*>[\s\S]*?<\/w:p>/g;
-      let m;
-      while ((m = tokenRe.exec(xml)) !== null) {
-        const chunk = m[0];
-        if (chunk.startsWith("<w:tbl")) {
-          const trRe = /<w:tr\b[^>]*>[\s\S]*?<\/w:tr>/g;
-          let trm;
-          while ((trm = trRe.exec(chunk)) !== null) {
-            const cells = [];
-            const tcRe = /<w:tc\b[^>]*>[\s\S]*?<\/w:tc>/g;
-            let tcm;
-            while ((tcm = tcRe.exec(trm[0])) !== null) {
-              const cellParas = [];
-              const cpRe = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g;
-              let cpm;
-              while ((cpm = cpRe.exec(tcm[0])) !== null) {
-                const txt = extractParagraphText(cpm[1]);
-                if (txt) cellParas.push(txt);
-              }
-              cells.push(cellParas.join(" ").replace(/\s+/g, " ").trim());
-            }
-            const nonEmpty = cells.filter(Boolean);
-            if (nonEmpty.length >= 2) {
-              blocks.push(nonEmpty.join("\t"));
-            } else if (nonEmpty.length === 1) {
-              blocks.push(nonEmpty[0]);
-            }
-          }
-        } else {
-          const innerM = chunk.match(/^<w:p\b[^>]*>([\s\S]*?)<\/w:p>$/);
-          if (innerM) {
-            const decoded = extractParagraphText(innerM[1]);
-            if (decoded) blocks.push(decoded);
-          }
-        }
-      }
-      return blocks.join("\n");
+    const rawName = decoder.decode(bytes.subarray(p + 46, p + 46 + nameLen));
+    const normName = rawName.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+    if (normName === "word/document.xml") {
+      targetEntry = { compMethod, compSize, localOff };
+      break;
+    }
+    if (!fallbackEntry && /^word\/document\d*\.xml$/.test(normName)) {
+      fallbackEntry = { compMethod, compSize, localOff };
     }
 
     p += 46 + nameLen + extraLen + commentLen;
   }
 
-  throw new Error(".docx 中未找到正文 word/document.xml");
+  const entry = targetEntry || fallbackEntry;
+  if (!entry) {
+    throw new Error(".docx 中未找到正文 word/document.xml");
+  }
+
+  const lNameLen = view.getUint16(entry.localOff + 26, true);
+  const lExtraLen = view.getUint16(entry.localOff + 28, true);
+  const dataStart = entry.localOff + 30 + lNameLen + lExtraLen;
+  const compSlice = bytes.subarray(dataStart, dataStart + entry.compSize);
+  const xmlBytes =
+    entry.compMethod === 0
+      ? compSlice
+      : entry.compMethod === 8
+        ? await inflateRawBytes(compSlice)
+        : await inflateRawBytes(compSlice);
+  const xml = decoder.decode(xmlBytes);
+
+  const blocks = [];
+  const extractParagraphText = (pInner) => {
+    const inner = pInner
+      .replace(/<w:tab\b[^>]*\/>/g, "\t")
+      .replace(/<w:br\b[^>]*\/>/g, "\n")
+      .replace(/<[^>]+>/g, "");
+    return decodeXmlEntities(inner).trim();
+  };
+  // Walk Word tables (<w:tbl>) and top-level paragraphs (<w:p>) in exact document order
+  const tokenRe = /<w:tbl\b[^>]*>[\s\S]*?<\/w:tbl>|<w:p\b[^>]*>[\s\S]*?<\/w:p>/g;
+  let m;
+  while ((m = tokenRe.exec(xml)) !== null) {
+    const chunk = m[0];
+    if (chunk.startsWith("<w:tbl")) {
+      const trRe = /<w:tr\b[^>]*>[\s\S]*?<\/w:tr>/g;
+      let trm;
+      while ((trm = trRe.exec(chunk)) !== null) {
+        const cells = [];
+        const tcRe = /<w:tc\b[^>]*>[\s\S]*?<\/w:tc>/g;
+        let tcm;
+        while ((tcm = tcRe.exec(trm[0])) !== null) {
+          const cellParas = [];
+          const cpRe = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g;
+          let cpm;
+          while ((cpm = cpRe.exec(tcm[0])) !== null) {
+            const txt = extractParagraphText(cpm[1]);
+            if (txt) cellParas.push(txt);
+          }
+          cells.push(cellParas.join(" ").replace(/\s+/g, " ").trim());
+        }
+        const nonEmpty = cells.filter(Boolean);
+        if (nonEmpty.length >= 2) {
+          blocks.push(nonEmpty.join("\t"));
+        } else if (nonEmpty.length === 1) {
+          blocks.push(nonEmpty[0]);
+        }
+      }
+    } else {
+      const innerM = chunk.match(/^<w:p\b[^>]*>([\s\S]*?)<\/w:p>$/);
+      if (innerM) {
+        const decoded = extractParagraphText(innerM[1]);
+        if (decoded) blocks.push(decoded);
+      }
+    }
+  }
+  return blocks.join("\n");
+}
+
+let _pdfjsLoadPromise = null;
+async function _loadPdfjsLib() {
+  if (_pdfjsLoadPromise) return _pdfjsLoadPromise;
+  const cdns = [
+    "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38",
+    "https://unpkg.com/pdfjs-dist@4.10.38"
+  ];
+  _pdfjsLoadPromise = (async () => {
+    let lastErr = null;
+    for (const base of cdns) {
+      try {
+        const mod = await import(/* @vite-ignore */ `${base}/build/pdf.min.mjs`);
+        if (mod && typeof mod.getDocument === "function") {
+          return { pdfjsLib: mod, cdnBase: base };
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    _pdfjsLoadPromise = null;
+    throw new Error(`无法加载 PDF 解析组件（请检查网络或另存为 .docx/.txt）：${lastErr?.message || lastErr}`);
+  })();
+  return _pdfjsLoadPromise;
+}
+
+export async function extractTextFromPdfArrayBuffer(arrayBuffer, onProgress = null) {
+  const bytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
+  const { pdfjsLib, cdnBase } = await _loadPdfjsLib();
+
+  const loadingTask = pdfjsLib.getDocument({
+    data: bytes,
+    cMapUrl: `${cdnBase}/cmaps/`,
+    cMapPacked: true,
+    standardFontDataUrl: `${cdnBase}/standard_fonts/`,
+    disableWorker: true,
+    isEvalSupported: false
+  });
+  const pdf = await loadingTask.promise;
+  const pageTexts = [];
+
+  for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+    if (typeof onProgress === "function") onProgress(pageNum, pdf.numPages);
+    const page = await pdf.getPage(pageNum);
+    const content = await page.getTextContent();
+    const lineBuckets = new Map();
+
+    for (const item of content.items || []) {
+      if (!item || typeof item.str !== "string" || !item.str) continue;
+      const x = Array.isArray(item.transform) ? item.transform[4] || 0 : 0;
+      const y = Array.isArray(item.transform) ? item.transform[5] || 0 : 0;
+      const rowKey = Math.round(y / 3);
+      if (!lineBuckets.has(rowKey)) lineBuckets.set(rowKey, []);
+      lineBuckets.get(rowKey).push({ x, str: item.str, width: item.width || 0 });
+    }
+
+    const sortedRows = Array.from(lineBuckets.entries()).sort((a, b) => b[0] - a[0]);
+    const lines = [];
+    for (const [, items] of sortedRows) {
+      items.sort((a, b) => a.x - b.x);
+      let line = "";
+      let prevEndX = null;
+      for (const it of items) {
+        const piece = it.str;
+        if (line && prevEndX !== null) {
+          const gap = it.x - prevEndX;
+          const prevChar = line.slice(-1);
+          const nextChar = piece[0];
+          const needsSpace =
+            !/\s$/.test(line) &&
+            !/^\s/.test(piece) &&
+            ((gap > 2.5 && /[A-Za-z0-9À-ÖØ-öø-ÿ.,!?;:)\]]/.test(prevChar) && /[A-Za-z0-9À-ÖØ-öø-ÿ(¡¿\[]/.test(nextChar)) ||
+              (/[A-Za-z0-9À-ÖØ-öø-ÿ]/.test(prevChar) && /[A-Za-z0-9À-ÖØ-öø-ÿ]/.test(nextChar) && gap > 1.2));
+          if (needsSpace) line += " ";
+        }
+        line += piece;
+        prevEndX = it.x + (it.width || 0);
+      }
+      const trimmed = line.replace(/\s+/g, " ").trim();
+      if (trimmed) lines.push(trimmed);
+    }
+    if (lines.length > 0) pageTexts.push(lines.join("\n"));
+  }
+
+  return pageTexts.join("\n");
 }
 
 /* ---------------- Bilingual Script Parser (Adaptive Multi-Format) ---------------- */
@@ -456,9 +803,73 @@ function isEpisodeHeaderLine(line) {
   return null;
 }
 
+function isPageNumberLine(line) {
+  const s = String(line || "").trim();
+  if (!s) return false;
+  return (
+    /^\d{1,4}\s*\/\s*\d{1,4}$/.test(s) ||
+    /^-\s*\d{1,4}\s*-$/.test(s) ||
+    /^第\s*\d{1,4}\s*页(?:\s*共\s*\d{1,4}\s*页)?$/.test(s)
+  );
+}
+
+function hasUnbalancedOpenDelim(line) {
+  const s = String(line || "");
+  let parenDepth = 0;
+  let braceDepth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "(" || ch === "（") parenDepth++;
+    else if (ch === ")" || ch === "）") parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === "{") braceDepth++;
+    else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+  }
+  return parenDepth > 0 || braceDepth > 0;
+}
+
+function smartJoinWrappedLine(prev, next) {
+  const p = String(prev || "").trimEnd();
+  const n = String(next || "").trimStart();
+  if (!p) return n;
+  if (!n) return p;
+  const last = p.slice(-1);
+  const first = n[0];
+  if (/[A-Za-z0-9À-ÖØ-öø-ÿ.,!?;:'"’”)\]]/.test(last) && /[A-Za-z0-9À-ÖØ-öø-ÿ¡¿([{"'‘“]/.test(first)) {
+    return `${p} ${n}`;
+  }
+  return `${p}${n}`;
+}
+
+function rejoinWrappedScriptLines(rawLines) {
+  const out = [];
+  for (const line of rawLines) {
+    const s = String(line || "").trim();
+    if (!s || isPageNumberLine(s)) continue;
+    if (out.length > 0) {
+      const prev = out[out.length - 1];
+      const isTableLike = s.includes("\t") || (s.includes("|") && !prev.includes("|") === false);
+      const isBreakLine =
+        Boolean(isEpisodeHeaderLine(s)) ||
+        /^\d{1,3}-\d{1,3}[A-Za-z]?\s+/.test(s) ||
+        /^[△▲▶]/.test(s) ||
+        Boolean(parseInlineSpeakerDialogue(s)) ||
+        Boolean(parseSpeakerHeaderLine(s)) ||
+        s.includes("\t") ||
+        (prev.includes("\t") && !hasUnbalancedOpenDelim(prev));
+      if (!isBreakLine && !isTableLike && hasUnbalancedOpenDelim(prev)) {
+        out[out.length - 1] = smartJoinWrappedLine(prev, s);
+        continue;
+      }
+    }
+    out.push(s);
+  }
+  return out;
+}
+
 function isIgnorableMetaLine(line) {
   const s = String(line || "").trim();
   if (!s) return true;
+  if (isPageNumberLine(s)) return true;
   if (/^[△▲▶]/.test(s)) return true;
   if (/^[-=—_]{3,}$/.test(s)) return true; // horizontal rule
   if (/^\|?[\s:-]+\|[\s|:-]*$/.test(s)) return true; // markdown table separator
@@ -609,12 +1020,13 @@ function pushTurnPairs(epObj, speaker, zhRaw, origRaw, turnCounter) {
 }
 
 export function parseBilingualScriptText(rawText, fileName = "") {
-  const lines = String(rawText || "")
+  const rawLines = String(rawText || "")
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
+  const lines = rejoinWrappedScriptLines(rawLines);
 
   const episodes = {};
   let currentEp = null;

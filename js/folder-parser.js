@@ -1,6 +1,38 @@
 const VIDEO_EXTS = new Set(["mp4", "mov", "mkv", "webm", "m4v", "avi", "flv", "wmv"]);
 const SUB_EXTS = new Set(["srt", "vtt"]);
+const SCRIPT_EXTS = new Set(["docx", "pdf", "txt", "md", "tsv", "csv"]);
+const SCRIPT_PICK_EXTS = new Set(["docx", "pdf", "txt", "md", "tsv", "csv", "doc"]);
 const IGNORED_DIRS = new Set([".git", "node_modules", ".sub_cache", "08其他", "10封面", "__macosx"]);
+
+export function isScriptFileName(name) {
+  const s = String(name || "").trim();
+  if (!s || s.startsWith("~$") || s.startsWith("._")) return false;
+  return SCRIPT_PICK_EXTS.has(getExt(s));
+}
+
+function scoreScriptCandidate(file) {
+  if (!file) return -1;
+  const name = String(file.name || "");
+  const ext = getExt(name);
+  let score = 0;
+  if (ext === "docx") score += 300;
+  else if (ext === "pdf") score += 200;
+  else if (ext === "txt" || ext === "md") score += 100;
+  else if (ext === "tsv" || ext === "csv") score += 80;
+  if (/剧本|台词|完本|对白|双语|script/i.test(name)) score += 50;
+  return score;
+}
+
+export function pickBestScriptFile(files) {
+  const list = Array.from(files || []).filter((f) => f && isScriptFileName(f.name) && getExt(f.name) !== "doc");
+  if (list.length === 0) return null;
+  list.sort((a, b) => {
+    const diff = scoreScriptCandidate(b) - scoreScriptCandidate(a);
+    if (diff !== 0) return diff;
+    return (b.size || 0) - (a.size || 0);
+  });
+  return list[0];
+}
 
 const naturalCollator = new Intl.Collator("zh-Hans-u-kn-true", {
   numeric: true,
@@ -272,13 +304,18 @@ export async function parseDroppedItems(dataTransfer) {
  */
 export function buildDramaBatches(entries, rootNameHint = "") {
   const cleanItems = [];
+  const scriptItems = [];
   for (const item of entries || []) {
     const rel = (item.relPath || item.file?.name || "").replace(/\\/g, "/").replace(/^\/+/, "");
     const parts = rel.split("/").filter(Boolean);
     if (parts.length === 0 || isPathIgnored(parts)) continue;
     const fileName = parts[parts.length - 1];
-    if (fileName.startsWith("._") || fileName.startsWith(".")) continue;
+    if (fileName.startsWith("._") || fileName.startsWith(".") || fileName.startsWith("~$")) continue;
     const ext = getExt(fileName);
+    if (SCRIPT_EXTS.has(ext) && item.file) {
+      scriptItems.push({ file: item.file, relPath: rel, parts });
+      continue;
+    }
     if (!VIDEO_EXTS.has(ext) && !SUB_EXTS.has(ext)) continue;
     cleanItems.push({ file: item.file, relPath: rel, parts, isVideo: VIDEO_EXTS.has(ext) });
   }
@@ -300,7 +337,10 @@ export function buildDramaBatches(entries, rootNameHint = "") {
     const dramas = [];
     for (const [name, list] of byDrama.entries()) {
       const episodes = buildEpisodeTree(list);
-      if (episodes.length > 0) dramas.push({ name, episodes, dirHandle: null });
+      const matchedScripts = scriptItems.filter((s) => s.parts[0] === name).map((s) => s.file);
+      if (episodes.length > 0) {
+        dramas.push({ name, episodes, dirHandle: null, scriptFile: pickBestScriptFile(matchedScripts) });
+      }
     }
     dramas.sort((a, b) => naturalCompare(a.name, b.name));
     return dramas;
@@ -320,7 +360,12 @@ export function buildDramaBatches(entries, rootNameHint = "") {
       const dramas = [];
       for (const [name, list] of byDrama.entries()) {
         const episodes = buildEpisodeTree(list);
-        if (episodes.length > 0) dramas.push({ name, episodes, dirHandle: null });
+        const matchedScripts = scriptItems
+          .filter((s) => (s.parts.length >= 3 ? s.parts[1] : s.parts[0]) === name)
+          .map((s) => s.file);
+        if (episodes.length > 0) {
+          dramas.push({ name, episodes, dirHandle: null, scriptFile: pickBestScriptFile(matchedScripts) });
+        }
       }
       dramas.sort((a, b) => naturalCompare(a.name, b.name));
       return dramas;
@@ -333,7 +378,14 @@ export function buildDramaBatches(entries, rootNameHint = "") {
   const onlyTop = topDirs.size === 1 ? Array.from(topDirs)[0] : "";
   const dramaName =
     rootNameHint || onlyTop || (episodes.length === 1 ? episodes[0].name : "默认剧集");
-  return [{ name: dramaName, episodes, dirHandle: null }];
+  return [
+    {
+      name: dramaName,
+      episodes,
+      dirHandle: null,
+      scriptFile: pickBestScriptFile(scriptItems.map((s) => s.file))
+    }
+  ];
 }
 
 export async function parseDirectoryHandleMulti(dirHandle) {
@@ -376,17 +428,17 @@ export function parseFileListMulti(fileList, rootNameHint = "") {
   return buildDramaBatches(entries, rootNameHint);
 }
 
-export async function parseDroppedItemsMulti(dataTransfer) {
+export async function parseDroppedItemsWithScripts(dataTransfer) {
   const items = Array.from(dataTransfer?.items || []);
   const entryList = items
     .map((item) => (typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null))
     .filter(Boolean);
 
   if (entryList.length === 0) {
-    return buildDramaBatches(
-      Array.from(dataTransfer?.files || []).map((f) => ({ file: f, relPath: f.name })),
-      ""
-    );
+    const rawFiles = Array.from(dataTransfer?.files || []);
+    const entries = rawFiles.map((f) => ({ file: f, relPath: f.name }));
+    const scriptFiles = rawFiles.filter((f) => isScriptFileName(f.name));
+    return { dramas: buildDramaBatches(entries, ""), scriptFiles };
   }
 
   const collected = [];
@@ -420,5 +472,16 @@ export async function parseDroppedItemsMulti(dataTransfer) {
     await readEntry(entry, "");
   }
 
-  return buildDramaBatches(collected, rootHint);
+  const scriptFiles = collected
+    .map((x) => x.file)
+    .filter((f) => f && isScriptFileName(f.name));
+  return {
+    dramas: buildDramaBatches(collected, rootHint),
+    scriptFiles
+  };
+}
+
+export async function parseDroppedItemsMulti(dataTransfer) {
+  const { dramas } = await parseDroppedItemsWithScripts(dataTransfer);
+  return dramas;
 }
