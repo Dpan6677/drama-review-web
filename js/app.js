@@ -1,10 +1,10 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=31";
-import { pickNextTranslationTask } from "./translation-queue.js?v=31";
+import { extractAudio16kMono } from "./audio-extractor.js?v=33";
+import { pickNextTranslationTask } from "./translation-queue.js?v=33";
 import {
   extractTextFromDocxArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber
-} from "./script-matcher.js?v=31";
+} from "./script-matcher.js?v=33";
 import {
   translateLines,
   getLastTranslateStats,
@@ -16,8 +16,8 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=31";
-import { createTetrisModalController } from "./tetris-game.js?v=31";
+} from "./translator.js?v=33";
+import { createTetrisModalController } from "./tetris-game.js?v=33";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -38,9 +38,10 @@ import {
   listJianyingDraftsFromHandle,
   probeVideoMetaInBrowser,
   exportToJianyingFromBrowser,
+  exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=31";
+} from "./jianying-browser-exporter.js?v=33";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -228,7 +229,11 @@ const el = {
   jyResultBox: $("jyResultBox"),
   btnCloseJyModal: $("btnCloseJyModal"),
   btnCancelJyWait: $("btnCancelJyWait"),
+  btnDownloadJyZip: $("btnDownloadJyZip"),
   btnStartJyExport: $("btnStartJyExport"),
+  jyCDriveHelp: $("jyCDriveHelp"),
+  jyJunctionCmd: $("jyJunctionCmd"),
+  btnCopyJyJunctionCmd: $("btnCopyJyJunctionCmd"),
 
   historyModal: $("historyModal"),
   historyList: $("historyList"),
@@ -811,7 +816,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=31", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=33", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -3957,7 +3962,8 @@ async function refreshJianyingDrafts() {
 
 async function pickJianyingDirectory() {
   if (!isFileSystemAccessSupported()) {
-    showToast("请使用 Chrome 或 Edge 桌面版浏览器，才能直接写入本地剪映草稿目录", 4000);
+    if (el.jyCDriveHelp) el.jyCDriveHelp.open = true;
+    showToast("当前浏览器不支持直接授权写入，请直接点「📦 免授权下载草稿包 (.zip)」", 4200);
     return false;
   }
   try {
@@ -3969,26 +3975,15 @@ async function pickJianyingDirectory() {
     await saveDraftRootHandle(handle);
     el.jyDirStatus.textContent = `已授权目录：${handle.name}`;
     el.jyDirStatus.style.color = "var(--green-text)";
-    const importedAt = Date.now();
-    if (targetDrama) {
-      targetDrama.jyImportedEps = targetDrama.jyImportedEps || {};
-      targetEps.forEach((ep) => {
-        targetDrama.jyImportedEps[ep.name] = { draftName: res.draftName, importedAt };
-      });
-      if (targetDrama.id === state.activeDramaId) {
-        state.jyImportedEps = targetDrama.jyImportedEps;
-      }
-      saveDramaToHistory(targetDrama);
-      renderEpisodeFolders();
-      renderDramaBar();
-      renderJyEpChecklist();
-    }
-
     await refreshJianyingDrafts();
     return true;
   } catch (err) {
     if (err && err.name !== "AbortError") {
-      el.jyResultBox.textContent = `目录授权失败：${err?.message || err}`;
+      if (el.jyCDriveHelp) el.jyCDriveHelp.open = true;
+      el.jyResultBox.style.color = "var(--amber-text)";
+      el.jyResultBox.innerHTML =
+        `⚠️ 浏览器拒绝授权该目录（常见于 C 盘 <code>C:\\Users\\...\\AppData</code> 系统受保护路径）：${escapeHtml(err?.message || err)}<br />` +
+        `你可以：① 直接点下方「<b>📦 免授权下载草稿包 (.zip)</b>」；或 ② 展开上方提示，把剪映草稿位置改到 <code>D:\\JianyingPro Drafts</code> / <code>C:\\JianyingDrafts</code>（或运行一行 Junction 映射命令）后再授权。`;
     }
     return false;
   }
@@ -4025,15 +4020,18 @@ async function openJianyingModal() {
   if (!isFileSystemAccessSupported()) {
     el.btnPickJyDir.disabled = true;
     el.btnStartJyExport.disabled = true;
-    el.jyDirStatus.textContent = "当前浏览器不支持直接写入本地文件夹";
-    el.jyDirStatus.style.color = "var(--red-text)";
-    el.jyResultBox.style.color = "var(--red-text)";
-    el.jyResultBox.textContent = "一键导入剪映需要 Chrome 或 Edge 桌面版浏览器；Safari / 手机端暂请使用「导出本集中文字幕 (.srt)」。";
+    if (el.btnDownloadJyZip) el.btnDownloadJyZip.disabled = false;
+    if (el.jyCDriveHelp) el.jyCDriveHelp.open = true;
+    el.jyDirStatus.textContent = "当前浏览器不支持直接授权文件夹（可使用免授权 .zip 导出）";
+    el.jyDirStatus.style.color = "var(--amber-text)";
+    el.jyResultBox.style.color = "var(--accent-text)";
+    el.jyResultBox.textContent = "当前浏览器暂不支持直接写入本地草稿目录；你可以直接点「📦 免授权下载草稿包 (.zip)」，解压后放入剪映草稿箱即可使用！";
     return;
   }
 
   el.btnPickJyDir.disabled = false;
   el.btnStartJyExport.disabled = false;
+  if (el.btnDownloadJyZip) el.btnDownloadJyZip.disabled = false;
   el.jyResultBox.style.color = "var(--accent-text)";
 
   if (!state.jyRootHandle) {
@@ -4200,6 +4198,94 @@ async function startJianyingExport() {
     el.btnCancelJyWait.style.display = "none";
     el.btnStartJyExport.disabled = false;
     el.btnStartJyExport.textContent = "开始导入剪映";
+  }
+}
+
+async function startJianyingZipDownload() {
+  const draftName = (el.txtJyDraftName.value || "").trim() || "短剧审片草稿";
+  const targetDrama = getJyTargetDrama();
+  const dramaEps = targetDrama
+    ? targetDrama.id === state.activeDramaId
+      ? state.episodeFolders
+      : targetDrama.episodeFolders
+    : [];
+  const targetEps = dramaEps.filter((e) => state.jySelectedEpNames.has(e.name));
+  if (targetEps.length === 0) {
+    showToast("请至少勾选 1 个要导出的集数");
+    return;
+  }
+
+  const rootPathText = (el.txtJyDraftRoot.value || "").trim();
+  if (el.btnDownloadJyZip) {
+    el.btnDownloadJyZip.disabled = true;
+    el.btnDownloadJyZip.textContent = "正在打包草稿...";
+  }
+  el.btnStartJyExport.disabled = true;
+  el.jyResultBox.style.color = "var(--accent-text)";
+
+  try {
+    const preparedEpisodes = [];
+    for (let i = 0; i < targetEps.length; i++) {
+      const ep = targetEps[i];
+      el.jyResultBox.textContent = `正在准备第 ${i + 1}/${targetEps.length} 集字幕与视频信息：${ep.name}...`;
+      const { finalCues, clipsWithMeta } = await prepareEpisodeCuesForExport(ep, {
+        includeVideoDimensions: true
+      });
+      preparedEpisodes.push({
+        name: ep.name,
+        clips: clipsWithMeta,
+        cues: finalCues
+      });
+    }
+
+    const res = await exportJianyingZipBlob({
+      rootPathText,
+      draftName,
+      episodes: preparedEpisodes,
+      onProgress: (msg) => {
+        el.jyResultBox.textContent = msg;
+      }
+    });
+
+    const url = URL.createObjectURL(res.blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = res.fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+    el.jyResultBox.style.color = "var(--green-text)";
+    el.jyResultBox.innerHTML =
+      `✅ 已开始下载免授权剪映草稿包「<b>${escapeHtml(res.fileName)}</b>」（<b>${res.timelineCount}</b> 条独立时间线 · ${res.totalClips} 段视频 · ${res.totalCues} 句译文字幕）！<br />` +
+      `解压后将整个「<b>${escapeHtml(res.draftName)}</b>」文件夹放入剪映草稿箱目录（或改到 D 盘后打开），重启剪映首页即可直接编辑。`;
+
+    const importedAt = Date.now();
+    if (targetDrama) {
+      targetDrama.jyImportedEps = targetDrama.jyImportedEps || {};
+      targetEps.forEach((ep) => {
+        targetDrama.jyImportedEps[ep.name] = { draftName: res.draftName, importedAt };
+      });
+      if (targetDrama.id === state.activeDramaId) {
+        state.jyImportedEps = targetDrama.jyImportedEps;
+      }
+      saveDramaToHistory(targetDrama);
+      renderEpisodeFolders();
+      renderDramaBar();
+      renderJyEpChecklist();
+    }
+    showToast(`已导出免授权剪映草稿包：${res.fileName}`, 4500);
+  } catch (err) {
+    el.jyResultBox.style.color = "var(--red-text)";
+    el.jyResultBox.textContent = `打包下载失败：${err?.message || err}`;
+    showToast(`打包剪映草稿失败：${err?.message || err}`, 4200);
+  } finally {
+    if (el.btnDownloadJyZip) {
+      el.btnDownloadJyZip.disabled = false;
+      el.btnDownloadJyZip.textContent = "📦 免授权下载草稿包 (.zip)";
+    }
+    el.btnStartJyExport.disabled = !isFileSystemAccessSupported();
   }
 }
 
@@ -4906,6 +4992,17 @@ function bindEvents() {
     }
   });
   el.btnStartJyExport.addEventListener("click", startJianyingExport);
+  if (el.btnDownloadJyZip) {
+    el.btnDownloadJyZip.addEventListener("click", startJianyingZipDownload);
+  }
+  if (el.btnCopyJyJunctionCmd && el.jyJunctionCmd) {
+    el.btnCopyJyJunctionCmd.addEventListener("click", () => {
+      copyTextToClipboard(
+        el.jyJunctionCmd.value,
+        "已复制映射命令！打开 PowerShell 粘贴回车一次，之后网页授权 C:\\JianyingDrafts 即可"
+      );
+    });
+  }
   if (el.btnSyncDramaFolder) {
     el.btnSyncDramaFolder.addEventListener("click", () => {
       syncDramaFromDirectoryHandle(getActiveDrama(), { silent: false, interactive: true });

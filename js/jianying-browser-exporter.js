@@ -1324,3 +1324,381 @@ export async function exportToJianyingFromBrowser({
     }))
   };
 }
+
+/* ---------------- Zero-Authorization Pure-JS UTF-8 Store ZIP Exporter ---------------- */
+let _crcTable = null;
+function getCrc32Table() {
+  if (_crcTable) return _crcTable;
+  _crcTable = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    _crcTable[i] = c >>> 0;
+  }
+  return _crcTable;
+}
+
+export function crc32Bytes(bytes) {
+  const table = getCrc32Table();
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = table[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * Build a standard Store (method=0) ZIP Blob with UTF-8 filename flag (0x0800)
+ * so Chinese draft/episode/clip names extract cleanly on Windows & macOS.
+ *
+ * @param {Array<{name: string, data: Uint8Array | string}>} entries
+ * @returns {Blob}
+ */
+export function buildStoreZipBlob(entries) {
+  const encoder = new TextEncoder();
+  const now = new Date();
+  const dosTime =
+    ((now.getHours() & 0x1f) << 11) |
+    ((now.getMinutes() & 0x3f) << 5) |
+    ((Math.floor(now.getSeconds() / 2)) & 0x1f);
+  const dosDate =
+    (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) |
+    (((now.getMonth() + 1) & 0x0f) << 5) |
+    (now.getDate() & 0x1f);
+
+  const blobParts = [];
+  const centralDirs = [];
+  let offset = 0;
+
+  for (const entry of entries || []) {
+    const cleanName = String(entry.name || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    const nameBytes = encoder.encode(cleanName);
+    const dataBytes =
+      entry.data instanceof Uint8Array
+        ? entry.data
+        : encoder.encode(String(entry.data ?? ""));
+    const size = dataBytes.byteLength;
+    const crc = crc32Bytes(dataBytes);
+
+    // Local file header (30 bytes + filename)
+    const lfh = new ArrayBuffer(30);
+    const lv = new DataView(lfh);
+    lv.setUint32(0, 0x04034b50, true); // PK\x03\x04
+    lv.setUint16(4, 20, true); // version needed (2.0)
+    lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+    lv.setUint16(8, 0, true); // method = store (0)
+    lv.setUint16(10, dosTime, true);
+    lv.setUint16(12, dosDate, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, size, true);
+    lv.setUint32(22, size, true);
+    lv.setUint16(26, nameBytes.byteLength, true);
+    lv.setUint16(28, 0, true);
+
+    blobParts.push(new Uint8Array(lfh), nameBytes, dataBytes);
+
+    // Central directory header (46 bytes + filename)
+    const cdh = new ArrayBuffer(46);
+    const cv = new DataView(cdh);
+    cv.setUint32(0, 0x02014b50, true); // PK\x01\x02
+    cv.setUint16(4, 20, true); // version made by
+    cv.setUint16(6, 20, true); // version needed
+    cv.setUint16(8, 0x0800, true); // UTF-8 filename flag
+    cv.setUint16(10, 0, true); // method = store
+    cv.setUint16(12, dosTime, true);
+    cv.setUint16(14, dosDate, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, size, true);
+    cv.setUint32(24, size, true);
+    cv.setUint16(28, nameBytes.byteLength, true);
+    cv.setUint16(30, 0, true); // extra length
+    cv.setUint16(32, 0, true); // comment length
+    cv.setUint16(34, 0, true); // disk start
+    cv.setUint16(36, 0, true); // internal attrs
+    cv.setUint32(38, 0, true); // external attrs
+    cv.setUint32(42, offset, true); // relative offset of local header
+
+    centralDirs.push(new Uint8Array(cdh), nameBytes);
+    offset += 30 + nameBytes.byteLength + size;
+  }
+
+  let cdSize = 0;
+  for (const part of centralDirs) cdSize += part.byteLength;
+
+  // End of central directory (22 bytes)
+  const eocd = new ArrayBuffer(22);
+  const ev = new DataView(eocd);
+  ev.setUint32(0, 0x06054b50, true); // PK\x05\x06
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, cdSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  return new Blob([...blobParts, ...centralDirs, new Uint8Array(eocd)], {
+    type: "application/zip"
+  });
+}
+
+/**
+ * Package a complete Jianying Pro 11.9.3 multi-timeline draft as a downloadable .zip
+ * WITHOUT requiring File System Access API folder authorization (works even when
+ * Jianying drafts live inside C:\Users\<name>\AppData or on Safari / Firefox).
+ */
+export async function exportJianyingZipBlob({
+  rootPathText = "",
+  draftName,
+  episodes,
+  onProgress
+}) {
+  if (!Array.isArray(episodes) || episodes.length === 0) {
+    throw new Error("没有可打包导入剪映的剧集内容");
+  }
+
+  const normRoot = String(rootPathText || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const finalName = makeSafeName(draftName || "短剧审片草稿");
+  const projectId = makeUuid();
+  const createTimeUs = Date.now() * 1000;
+  const createTimeSec = Math.floor(Date.now() / 1000);
+
+  const zipEntries = [];
+  const timelineMetaList = [];
+  const timelineIds = [];
+  const timelineNames = [];
+  const allMetaMaterials = [];
+  const existingNamesSet = new Set();
+  let totalClips = 0;
+  let totalCues = 0;
+  let firstTimelineJson = null;
+
+  for (let epIdx = 0; epIdx < episodes.length; epIdx++) {
+    const ep = episodes[epIdx];
+    const tlId = makeUuid();
+    const tlName = makeUniqueTimelineName(ep.name || `第${epIdx + 1}集`, existingNamesSet);
+    const epSafe = makeSafeName(ep.name || `Ep_${epIdx + 1}`, `Ep_${epIdx + 1}`);
+    const usedNames = new Set();
+    const clipsWithMeta = [];
+
+    for (let i = 0; i < (ep.clips || []).length; i++) {
+      const clip = ep.clips[i];
+      let clipSafeName = makeSafeName(clip.displayName, `clip_${i + 1}.mp4`);
+      if (usedNames.has(clipSafeName)) {
+        const dot = clipSafeName.lastIndexOf(".");
+        const stem = dot > 0 ? clipSafeName.slice(0, dot) : clipSafeName;
+        const ext = dot > 0 ? clipSafeName.slice(dot) : ".mp4";
+        clipSafeName = `${stem}_${i + 1}${ext}`;
+      }
+      usedNames.add(clipSafeName);
+
+      if (onProgress) {
+        onProgress(`正在打包视频素材 (${ep.name} · ${i + 1}/${ep.clips.length}): ${clipSafeName}`);
+      }
+      if (clip.file && typeof clip.file.arrayBuffer === "function") {
+        const ab = await clip.file.arrayBuffer();
+        zipEntries.push({
+          name: `${finalName}/Resources/${epSafe}/${clipSafeName}`,
+          data: new Uint8Array(ab)
+        });
+      }
+
+      clipsWithMeta.push({
+        displayName: clip.displayName,
+        durationMs: clip.durationMs || 0,
+        width: clip.width || 1080,
+        height: clip.height || 1920,
+        path: buildMediaPath(normRoot, finalName, epSafe, clipSafeName)
+      });
+    }
+
+    const cues = Array.isArray(ep.cues) ? ep.cues : [];
+    totalClips += clipsWithMeta.length;
+    totalCues += cues.length;
+
+    const firstW = clipsWithMeta[0]?.width || 1080;
+    const firstH = clipsWithMeta[0]?.height || 1920;
+    const tlDraft = buildTimelineDraftContent({
+      timelineId: tlId,
+      timelineName: tlName,
+      clipsWithMeta,
+      cues,
+      width: firstW,
+      height: firstH
+    });
+
+    if (epIdx === 0) firstTimelineJson = tlDraft;
+
+    const tlContentStr = JSON.stringify(tlDraft);
+    zipEntries.push(
+      { name: `${finalName}/Timelines/${tlId}/draft_content.json`, data: tlContentStr },
+      { name: `${finalName}/Timelines/${tlId}/draft_content.json.bak`, data: tlContentStr },
+      {
+        name: `${finalName}/Timelines/${tlId}/attachment_pc_common.json`,
+        data: JSON.stringify(makeDefaultAttachmentPcCommon())
+      },
+      {
+        name: `${finalName}/Timelines/${tlId}/attachment_editing.json`,
+        data: JSON.stringify(makeDefaultAttachmentEditing())
+      }
+    );
+
+    allMetaMaterials.push(
+      ...clipsWithMeta.map((c) => ({
+        create_time: createTimeSec,
+        duration: Math.max(100000, Math.round((c.durationMs || 0) * 1000)),
+        extra_info: c.displayName,
+        file_Path: c.path,
+        height: c.height || firstH,
+        id: makeUuid(),
+        import_time: createTimeSec,
+        import_time_ms: Date.now(),
+        md5: "",
+        metetype: "video",
+        roughcut_time_range: { duration: -1, start: -1 },
+        sub_time_range: { duration: -1, start: -1 },
+        type: 0,
+        width: c.width || firstW
+      }))
+    );
+
+    const tNowUs = createTimeUs + epIdx * 1000;
+    timelineMetaList.push({
+      create_time: tNowUs,
+      id: tlId,
+      is_marked_delete: false,
+      name: tlName,
+      update_time: tNowUs
+    });
+    timelineIds.push(tlId);
+    timelineNames.push(tlName);
+  }
+
+  if (onProgress) onProgress("正在封装剪映草稿工程 ZIP...");
+
+  const rootContentStr = JSON.stringify(firstTimelineJson);
+  const projectJsonStr = JSON.stringify({
+    config: {
+      color_space: -1,
+      hdr_vivid: false,
+      mixed_track_mode_on: false,
+      render_index_track_mode_on: false,
+      use_float_render: false
+    },
+    create_time: createTimeUs,
+    id: projectId,
+    main_timeline_id: timelineIds[0],
+    timelines: timelineMetaList,
+    update_time: createTimeUs,
+    version: 0
+  });
+  const layoutJsonStr = JSON.stringify({
+    activeTimeline: timelineIds[0],
+    dockItems: [{ dockIndex: 0, ratio: 1, timelineIds, timelineNames }],
+    layoutOrientation: 1
+  });
+  const foldPath = normRoot ? `${normRoot}/${finalName}` : "";
+  const metaJsonStr = JSON.stringify({
+    cloud_package_completed_time: "",
+    draft_cloud_capcut_purchase_info: "",
+    draft_cloud_last_action_download: false,
+    draft_cloud_materials: [],
+    draft_cloud_purchase_info: "",
+    draft_cloud_template_id: "",
+    draft_cloud_tutorial_info: "",
+    draft_cloud_videocut_purchase_info: "",
+    draft_cover: "",
+    draft_deeplink_url: "",
+    draft_enterprise_info: {
+      draft_enterprise_extra: "",
+      draft_enterprise_id: "",
+      draft_enterprise_name: "",
+      enterprise_material: []
+    },
+    draft_fold_path: foldPath,
+    draft_id: projectId,
+    draft_is_ae_produce: false,
+    draft_is_ai_packaging_used: false,
+    draft_is_ai_shorts: false,
+    draft_is_ai_translate: false,
+    draft_is_article_video_draft: false,
+    draft_is_from_deeplink: "false",
+    draft_is_invisible: false,
+    draft_materials: [
+      { type: 0, value: allMetaMaterials },
+      { type: 1, value: [] },
+      { type: 2, value: [] },
+      { type: 3, value: [] },
+      { type: 6, value: [] },
+      { type: 7, value: [] },
+      { type: 8, value: [] }
+    ],
+    draft_materials_copied_info: [],
+    draft_name: finalName,
+    draft_new_version: "",
+    draft_removable_storage_device: "",
+    draft_root_path: normRoot,
+    draft_segment_extra_info: [],
+    draft_timeline_materials_size_: 0,
+    draft_type: "",
+    tm_draft_cloud_completed: "",
+    tm_draft_cloud_modified: 0,
+    tm_draft_create: createTimeUs,
+    tm_draft_modified: createTimeUs,
+    tm_draft_removed: 0,
+    tm_duration: firstTimelineJson ? firstTimelineJson.duration : 0
+  });
+  const guideTxt = [
+    `剪映草稿导入说明（${finalName}）`,
+    `1. 解压后，将整个「${finalName}」文件夹放入你的剪映草稿箱目录：`,
+    `   - 默认 C 盘路径：%LOCALAPPDATA%\\JianyingPro\\User Data\\Projects\\com.lveditor.draft`,
+    `   - 或你在剪映「设置 -> 全局设置 -> 草稿位置」里自定义的文件夹（推荐改到 D:\\JianyingPro Drafts 或 C:\\JianyingDrafts，之后就能直接一键授权追加时间线）。`,
+    `2. 重新打开剪映首页即可看到草稿「${finalName}」，含 ${timelineMetaList.length} 条独立时间线。`,
+    `3. 如首次打开提示链接素材，指向本文件夹下的 Resources 子目录即可。`
+  ].join("\r\n");
+
+  zipEntries.push(
+    { name: `${finalName}/draft_content.json`, data: rootContentStr },
+    { name: `${finalName}/draft_content.json.bak`, data: rootContentStr },
+    { name: `${finalName}/Timelines/project.json`, data: projectJsonStr },
+    { name: `${finalName}/Timelines/project.json.bak`, data: projectJsonStr },
+    { name: `${finalName}/timeline_layout.json`, data: layoutJsonStr },
+    { name: `${finalName}/draft_meta_info.json`, data: metaJsonStr },
+    {
+      name: `${finalName}/draft_virtual_store.json`,
+      data: JSON.stringify({
+        draft_materials: [],
+        draft_virtual_store: [
+          { type: 0, value: [] },
+          { type: 1, value: [] },
+          { type: 2, value: [] }
+        ]
+      })
+    },
+    {
+      name: `${finalName}/attachment_pc_common.json`,
+      data: JSON.stringify(makeDefaultAttachmentPcCommon())
+    },
+    {
+      name: `${finalName}/attachment_editing.json`,
+      data: JSON.stringify(makeDefaultAttachmentEditing())
+    },
+    {
+      name: `${finalName}/draft_settings`,
+      data: `[General]\ndraft_create_time=${createTimeSec}\nenable10bit=false\ndraft_last_edit_time=${createTimeSec}\nreal_edit_seconds=0\nreal_edit_keys=0\n`
+    },
+    { name: `${finalName}/导入说明.txt`, data: guideTxt }
+  );
+
+  const blob = buildStoreZipBlob(zipEntries);
+  return {
+    blob,
+    fileName: `${finalName}_剪映草稿.zip`,
+    draftName: finalName,
+    timelineCount: timelineMetaList.length,
+    totalClips,
+    totalCues
+  };
+}

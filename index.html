@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=32" />
+  <link rel="stylesheet" href="./styles.css?v=33" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -371,6 +371,19 @@
         <span id="jyDirStatus" style="font-size:12px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1;">尚未授权目录（首次需选一次草稿文件夹）</span>
       </div>
 
+      <details class="jy-cdrive-help" id="jyCDriveHelp">
+        <summary>⚠️ 剪映草稿在 C 盘 / 用户文件夹无法授权？点这里看 3 种解决办法</summary>
+        <div class="jy-cdrive-body">
+          <div><b>① 免授权直接用（立刻可用）：</b>直接点底部「<b>📦 免授权下载草稿包 (.zip)</b>」，解压后把整个草稿文件夹拖进剪映草稿箱即可。</div>
+          <div><b>② 最推荐（一劳永逸 + 省 C 盘）：</b>剪映首页右上角 <b>⚙️ 设置 → 全局设置 → 草稿位置</b>，改到 <code>D:\JianyingPro Drafts</code> 或 <code>C:\JianyingDrafts</code>（避开 <code>C:\Users\...\AppData</code> 系统受保护目录），再回来授权就能直接写入并自动追加时间线。</div>
+          <div><b>③ 不挪 C 盘原目录（Windows 一行映射）：</b>在 PowerShell 运行一次下面命令后，网页里授权 <code>C:\JianyingDrafts</code> 即可直接读写 C 盘剪映草稿箱：</div>
+          <div class="jy-cmd-row">
+            <input type="text" id="jyJunctionCmd" readonly value='New-Item -ItemType Junction -Path "C:\JianyingDrafts" -Target "$env:LOCALAPPDATA\JianyingPro\User Data\Projects\com.lveditor.draft"' />
+            <button class="btn btn-xs" type="button" id="btnCopyJyJunctionCmd">复制命令</button>
+          </div>
+        </div>
+      </details>
+
       <div style="margin-top:8px; font-size:12px; font-weight:700;">剪映草稿箱本地路径（用于剪映定位视频素材，填一次自动记住）：</div>
       <div class="share-url-row">
         <input type="text" id="txtJyDraftRoot" placeholder="例如：D:\剪映\JianyingPro Drafts" />
@@ -410,9 +423,10 @@
       <div class="jy-ep-list" id="jyEpChecklist"></div>
 
       <div id="jyResultBox" style="margin-top:10px; font-size:12px; color:var(--accent-text); line-height:1.55;"></div>
-      <div style="display:flex; justify-content:flex-end; align-items:center; gap:8px; margin-top:14px;">
+      <div style="display:flex; justify-content:flex-end; align-items:center; gap:8px; margin-top:14px; flex-wrap:wrap;">
         <button class="btn btn-sm" type="button" id="btnCloseJyModal">关闭</button>
         <button class="btn btn-amber btn-sm" type="button" id="btnCancelJyWait" style="display:none;">取消等待</button>
+        <button class="btn btn-primary btn-sm" type="button" id="btnDownloadJyZip" title="无需浏览器授权任何文件夹（解决 C 盘 / 用户目录无法授权及 Safari 限制），直接打包下载完整剪映草稿 .zip">📦 免授权下载草稿包 (.zip)</button>
         <button class="btn btn-green btn-sm" type="button" id="btnStartJyExport">开始导入剪映</button>
       </div>
     </div>
@@ -615,6 +629,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=31"></script>
+  <script type="module" src="./js/app.js?v=33"></script>
 </body>
 </html>
