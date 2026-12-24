@@ -1,10 +1,10 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=33";
-import { pickNextTranslationTask } from "./translation-queue.js?v=33";
+import { extractAudio16kMono } from "./audio-extractor.js?v=34";
+import { pickNextTranslationTask } from "./translation-queue.js?v=34";
 import {
   extractTextFromDocxArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber
-} from "./script-matcher.js?v=33";
+} from "./script-matcher.js?v=34";
 import {
   translateLines,
   getLastTranslateStats,
@@ -16,8 +16,8 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=33";
-import { createTetrisModalController } from "./tetris-game.js?v=33";
+} from "./translator.js?v=34";
+import { createTetrisModalController } from "./tetris-game.js?v=34";
 import {
   parseDroppedItemsMulti,
   parseDirectoryHandleMulti,
@@ -41,7 +41,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=33";
+} from "./jianying-browser-exporter.js?v=34";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -816,7 +816,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=33", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=34", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1600,13 +1600,17 @@ async function importBilingualScriptFile(file) {
 
     const parsed = parseBilingualScriptText(rawText, name);
     if (!parsed || parsed.totalPairs === 0) {
-      showToast("未在文件中识别出中/外双语对照台词，请确认文件包含中文与外语对白", 4200);
+      showToast(
+        parsed?.monolingualHint || "未在文件中识别出中/外双语对照台词，请确认文件包含中文与外语对白",
+        5200
+      );
       return;
     }
 
     saveScriptForDrama(parsed, state.rootName);
     renderScriptModal();
 
+    const fmtTip = parsed.formatLabel ? ` · 格式：${parsed.formatLabel}` : "";
     const ep = getActiveEpisode();
     const matchedPairs = ep ? getScriptPairsForEpisode(ep) : [];
     if (ep && matchedPairs.length > 0) {
@@ -1614,8 +1618,8 @@ async function importBilingualScriptFile(file) {
       const canRetranslateOnly = ep.clips.every((c) => c.status === "done" && Array.isArray(c.cues));
       if (hasDoneCues) {
         showToast(
-          `📖 已导入《${parsed.title}》（${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句），正在自动按剧本刷新「${ep.name}」字幕...`,
-          4200
+          `📖 已导入《${parsed.title}》（${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句${fmtTip}），正在自动刷新「${ep.name}」字幕...`,
+          4600
         );
         queueEpisodeRetranslate(ep, {
           retranslateOnly: canRetranslateOnly,
@@ -1624,12 +1628,12 @@ async function importBilingualScriptFile(file) {
         });
       } else {
         showToast(
-          `📖 已导入《${parsed.title}》（${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句），已匹配「${ep.name}」（${matchedPairs.length} 句），翻译时将自动套用剧本原句`,
-          4500
+          `📖 已导入《${parsed.title}》（${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句${fmtTip}），已匹配「${ep.name}」（${matchedPairs.length} 句），翻译时将自动套用剧本原句`,
+          4800
         );
       }
     } else {
-      showToast(`📖 已导入《${parsed.title}》（共 ${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句双语台词）`, 4200);
+      showToast(`📖 已导入《${parsed.title}》（共 ${parsed.totalEpisodes} 集 / ${parsed.totalPairs} 句${fmtTip}）`, 4500);
     }
   } catch (err) {
     showToast(`剧本解析失败：${err?.message || err}`, 4200);
@@ -1656,14 +1660,16 @@ function renderScriptModal() {
   el.btnApplyScriptToEp.style.display = ep && epScript ? "inline-flex" : "none";
 
   if (!ep) {
-    el.scriptModalSummary.innerHTML = `已载入 <b>《${escapeHtml(sc.title)}》</b>（共 <b>${sc.totalEpisodes} 集</b> · ${sc.totalPairs} 句双语对照）。请先在右侧点击任意一集开始审片，这里会自动展示当前集的剧本逐句核查。`;
+    const fmtLine = sc.formatLabel ? `<br />自动识别格式：<b>${escapeHtml(sc.formatLabel)}</b>` : "";
+    el.scriptModalSummary.innerHTML = `已载入 <b>《${escapeHtml(sc.title)}》</b>（共 <b>${sc.totalEpisodes} 集</b> · ${sc.totalPairs} 句双语对照）。${fmtLine}<br />请先在右侧点击任意一集开始审片，这里会自动展示当前集的剧本逐句核查。`;
     el.scriptModalList.innerHTML = "";
     return;
   }
 
   if (!epScript) {
     const epNum = extractEpisodeNumber(ep.name);
-    el.scriptModalSummary.innerHTML = `已载入 <b>《${escapeHtml(sc.title)}》</b>（共 ${sc.totalEpisodes} 集），但未找到与当前集「${escapeHtml(
+    const fmtTag = sc.formatLabel ? ` · 格式：<b>${escapeHtml(sc.formatLabel)}</b>` : "";
+    el.scriptModalSummary.innerHTML = `已载入 <b>《${escapeHtml(sc.title)}》</b>（共 ${sc.totalEpisodes} 集${fmtTag}），但未找到与当前集「${escapeHtml(
       ep.name
     )}」${epNum !== null ? `（识别为第 ${epNum} 集）` : ""}匹配的剧本分集。`;
     el.scriptModalList.innerHTML = "";
@@ -1691,7 +1697,8 @@ function renderScriptModal() {
   const missCount = Math.max(0, pairs.length - hitCount);
   const epDoneClips = (ep.clips || []).filter((c) => c.status === "done").length;
 
-  el.scriptModalSummary.innerHTML = `已载入 <b>《${escapeHtml(sc.title)}》</b>（${sc.totalEpisodes} 集）· 当前对照：<b>${escapeHtml(
+  const fmtTag = sc.formatLabel ? ` · 格式：<b>${escapeHtml(sc.formatLabel)}</b>` : "";
+  el.scriptModalSummary.innerHTML = `已载入 <b>《${escapeHtml(sc.title)}》</b>（${sc.totalEpisodes} 集${fmtTag}）· 当前对照：<b>${escapeHtml(
     epScript.title
   )}</b>（本集已识别 ${epDoneClips}/${ep.clips.length} 段 · 已念到 <b style="color:var(--green-text);">${hitCount}/${pairs.length}</b> 句${
     epDoneClips > 0 && missCount > 0 ? ` · <b style="color:var(--amber-text);">待核查/未念到 ${missCount} 句</b>` : ""

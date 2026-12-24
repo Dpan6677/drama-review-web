@@ -135,18 +135,52 @@ export async function extractTextFromDocxArrayBuffer(arrayBuffer) {
       const xmlBytes = compMethod === 8 ? await inflateRawBytes(compSlice) : compSlice;
       const xml = decoder.decode(xmlBytes);
 
-      const paras = [];
-      const pRe = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g;
-      let m;
-      while ((m = pRe.exec(xml)) !== null) {
-        const inner = m[1]
+      const blocks = [];
+      const extractParagraphText = (pInner) => {
+        const inner = pInner
           .replace(/<w:tab\b[^>]*\/>/g, "\t")
           .replace(/<w:br\b[^>]*\/>/g, "\n")
           .replace(/<[^>]+>/g, "");
-        const decoded = decodeXmlEntities(inner).trim();
-        if (decoded) paras.push(decoded);
+        return decodeXmlEntities(inner).trim();
+      };
+      // Walk Word tables (<w:tbl>) and top-level paragraphs (<w:p>) in exact document order
+      const tokenRe = /<w:tbl\b[^>]*>[\s\S]*?<\/w:tbl>|<w:p\b[^>]*>[\s\S]*?<\/w:p>/g;
+      let m;
+      while ((m = tokenRe.exec(xml)) !== null) {
+        const chunk = m[0];
+        if (chunk.startsWith("<w:tbl")) {
+          const trRe = /<w:tr\b[^>]*>[\s\S]*?<\/w:tr>/g;
+          let trm;
+          while ((trm = trRe.exec(chunk)) !== null) {
+            const cells = [];
+            const tcRe = /<w:tc\b[^>]*>[\s\S]*?<\/w:tc>/g;
+            let tcm;
+            while ((tcm = tcRe.exec(trm[0])) !== null) {
+              const cellParas = [];
+              const cpRe = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g;
+              let cpm;
+              while ((cpm = cpRe.exec(tcm[0])) !== null) {
+                const txt = extractParagraphText(cpm[1]);
+                if (txt) cellParas.push(txt);
+              }
+              cells.push(cellParas.join(" ").replace(/\s+/g, " ").trim());
+            }
+            const nonEmpty = cells.filter(Boolean);
+            if (nonEmpty.length >= 2) {
+              blocks.push(nonEmpty.join("\t"));
+            } else if (nonEmpty.length === 1) {
+              blocks.push(nonEmpty[0]);
+            }
+          }
+        } else {
+          const innerM = chunk.match(/^<w:p\b[^>]*>([\s\S]*?)<\/w:p>$/);
+          if (innerM) {
+            const decoded = extractParagraphText(innerM[1]);
+            if (decoded) blocks.push(decoded);
+          }
+        }
       }
-      return paras.join("\n");
+      return blocks.join("\n");
     }
 
     p += 46 + nameLen + extraLen + commentLen;
@@ -155,7 +189,20 @@ export async function extractTextFromDocxArrayBuffer(arrayBuffer) {
   throw new Error(".docx 中未找到正文 word/document.xml");
 }
 
-/* ---------------- Bilingual Script Parser ---------------- */
+/* ---------------- Bilingual Script Parser (Adaptive Multi-Format) ---------------- */
+const FORMAT_LABELS = {
+  inline_brace: "同行花括号双语（{外语}（中文））",
+  inline_paren: "同行括号双语（外语/中文 + 括号对照）",
+  table_delimited: "表格分栏双语（Word 表格 / Markdown / Tab）",
+  three_line_label: "三行标签块（角色 / 原文 / 中译）",
+  two_line_label: "双行语种标签（角色中文 + 西语/英语）",
+  two_line_speaker: "双行角色对照（中文行 + 外语行）",
+  four_line_block: "四行块双语（角色+中文 / 角色+外语）",
+  split_blocks: "同集分块对照（中文整段 + 外语整段）",
+  alternating_lines: "纯双语交替行",
+  monolingual: "单语剧本（未检测到双语对照）"
+};
+
 function countHanzi(s) {
   return (String(s || "").match(/[\u4e00-\u9fff]/g) || []).length;
 }
@@ -164,18 +211,121 @@ function countLatinLetters(s) {
   return (String(s || "").match(/[A-Za-zÀ-ÖØ-öø-ÿ]/g) || []).length;
 }
 
+function stripLeadingStageDir(text) {
+  let out = String(text || "").trim();
+  while (out) {
+    const m = out.match(/^[（(]([^（）()]{1,90})[）)]\s*(.+)$/);
+    if (!m) break;
+    const rest = m[2].trim();
+    if (!rest || (countHanzi(rest) === 0 && countLatinLetters(rest) < 2)) break;
+    out = rest;
+  }
+  return out;
+}
+
+function isPureStageDirectionLine(line) {
+  const s = String(line || "").trim();
+  return /^[（(][^（）()]+[）)]$/.test(s);
+}
+
 function isChineseDominant(s) {
-  const hz = countHanzi(s);
-  const lat = countLatinLetters(s);
+  const cleaned = stripLeadingStageDir(s);
+  const hz = countHanzi(cleaned);
+  const lat = countLatinLetters(cleaned);
   return hz >= 2 && hz * 2 >= lat;
 }
 
 function isForeignDominant(s) {
-  const hz = countHanzi(s);
-  const lat = countLatinLetters(s);
+  const raw = String(s || "").trim();
+  if (!raw) return false;
+  // Avoid counting Chinese speaker prefixes like "Tiffany（接通）：Jake？" as foreign dialogue
+  const inl = raw.match(
+    /^([A-Za-zÀ-ÖØ-öø-ÿ\u4e00-\u9fff0-9 .·'\-]{1,30})\s*[（(]([^）)]{1,60})[）)]\s*[：:]\s*(.+)$/
+  );
+  const target = inl && countHanzi(inl[2]) > 0 ? stripLeadingStageDir(inl[3]) : stripLeadingStageDir(raw);
+  const hz = countHanzi(target);
+  const lat = countLatinLetters(target);
   if (lat < 3 || hz > 2) return false;
-  const words = (String(s || "").match(/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/g) || []).length;
-  return words >= 2 || lat >= 6 || /[¡¿]/.test(s);
+  const words = (target.match(/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/g) || []).length;
+  return words >= 2 || lat >= 6 || /[¡¿]/.test(target);
+}
+
+function parseLanguageLabelLine(line) {
+  const s = String(line || "").trim();
+  if (!s) return null;
+
+  let m = s.match(
+    /^(?:(?:【|\[)\s*(?:中译|中文对照|中文|译文|汉语|ZH|CN|ZH-CN)\s*(?:】|\])\s*(?:[：:\-—]\s*|\s+)|(?:中译|中文对照|中文|译文|汉语|ZH|CN|ZH-CN)\s*(?:[：:\-—]\s*|\s{2,}))(.+)$/i
+  );
+  if (m) {
+    const text = stripLeadingStageDir(m[1].trim());
+    if (text && (isChineseDominant(text) || countHanzi(text) >= 1)) {
+      return { lang: "zh", text };
+    }
+  }
+
+  m = s.match(
+    /^(?:(?:【|\[)\s*(?:西语|西班牙语|西译|英语|英文|英译|外文|外语|原文|EN|ES|ENG|ESP|English|Espa[ñn]ol|Spanish)\s*(?:】|\])\s*(?:[：:\-—]\s*|\s+)|(?:西语|西班牙语|西译|英语|英文|英译|外文|外语|原文|EN|ES|ENG|ESP|English|Espa[ñn]ol|Spanish)\s*(?:[：:\-—]\s*|\s{2,}))(.+)$/i
+  );
+  if (m) {
+    const text = stripLeadingStageDir(m[1].trim());
+    if (text && (isForeignDominant(text) || countLatinLetters(text) >= 2)) {
+      return { lang: "foreign", text };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Detect bare (colon-less) speaker cue lines such as:
+ *   "Football Player 1（拎起一块披萨，嗤笑）"
+ *   "Blake（对着手机）"
+ *   "Vice Principal [VO]（VO）"
+ *   "Eli"
+ */
+function parseBareSpeakerLine(line) {
+  const s = String(line || "").trim();
+  if (!s || s.length > 105) return null;
+  if (isEpisodeHeaderLine(s) || isIgnorableMetaLine(s) || isPureStageDirectionLine(s)) return null;
+  if (/[：:\t|¡¿]/.test(s)) return null;
+  if (/[.!?。！？；;…]$/.test(s) && !/\b(Mr|Mrs|Ms|Dr|Prof|Sr|Sra|Srta|St)\.$/i.test(s)) {
+    return null;
+  }
+
+  const withCue = s.match(
+    /^([A-Za-zÀ-ÖØ-öø-ÿ\u4e00-\u9fff0-9 .·'\-]+?(?:\s*\[(?:VO|OS|V\.O\.|O\.S\.)\])?)\s*[（(]([^（）()]{1,75})[）)]$/i
+  );
+  if (withCue) {
+    const name = withCue[1].trim();
+    const cue = withCue[2].trim();
+    if (!name || name.length > 42) return null;
+    const latinWords = (name.match(/[A-Za-zÀ-ÖØ-öø-ÿ0-9]+/g) || []).length;
+    const hz = countHanzi(name);
+    if (hz === 0 && latinWords > 4) return null;
+    if (hz > 0 && (hz > 8 || /[，、]/.test(name))) return null;
+    if (/[.!?。！？…]/.test(name)) return null;
+    // If right side looks like a translated sentence (has terminal sentence punct & matches opposite lang), don't eat it as speaker
+    if (/[.!?。！？…]$/.test(cue) && (isForeignDominant(name) || isChineseDominant(name))) {
+      return null;
+    }
+    return name.replace(/\s*\[(?:VO|OS|V\.O\.|O\.S\.)\]$/i, "").trim();
+  }
+
+  // Pure short speaker name alone on a line (e.g., "Eli", "Blake", "Arthur [VO]")
+  if (s.length <= 28 && !/[，、,;()（）]/.test(s)) {
+    const nameOnly = s.replace(/\s*\[(?:VO|OS|V\.O\.|O\.S\.)\]$/i, "").trim();
+    const words = nameOnly.split(/\s+/).filter(Boolean);
+    const hz = countHanzi(nameOnly);
+    const lat = countLatinLetters(nameOnly);
+    if (hz === 0 && lat >= 2 && words.length <= 3 && /^[A-Z]/.test(nameOnly)) {
+      return nameOnly;
+    }
+    if (hz >= 1 && hz <= 5 && lat === 0 && /^[A-Za-z\u4e00-\u9fff0-9·]+$/.test(nameOnly)) {
+      return nameOnly;
+    }
+  }
+  return null;
 }
 
 /**
@@ -198,47 +348,109 @@ function parseSameLineBilingualDialogue(line) {
   // Case D2: "{...}（...）" or "{...}(...)"
   const braceMatch = body.match(/^\{([^}]+)\}\s*[（(]([^）)]+)[）)]\s*$/);
   if (braceMatch) {
-    const left = braceMatch[1].trim();
-    const right = braceMatch[2].trim();
+    const left = stripLeadingStageDir(braceMatch[1].trim());
+    const right = stripLeadingStageDir(braceMatch[2].trim());
     if (isForeignDominant(left) && isChineseDominant(right)) {
-      return { speaker, orig: left, zh: right };
+      return { speaker, orig: left, zh: right, format: "inline_brace" };
     }
     if (isChineseDominant(left) && isForeignDominant(right)) {
-      return { speaker, zh: left, orig: right };
+      return { speaker, zh: left, orig: right, format: "inline_brace" };
     }
   }
 
   // Case D1: "中文台词（Foreign dialogue）" or "Foreign dialogue（中文台词）"
   const tailParenMatch = body.match(/^(.+?)\s*[（(]([^（）()]+)[）)]\s*$/);
   if (tailParenMatch) {
-    const left = tailParenMatch[1].trim();
-    const right = tailParenMatch[2].trim();
+    const left = stripLeadingStageDir(tailParenMatch[1].trim());
+    const right = stripLeadingStageDir(tailParenMatch[2].trim());
     if (isChineseDominant(left) && isForeignDominant(right)) {
-      return { speaker, zh: left, orig: right };
+      return { speaker, zh: left, orig: right, format: "inline_paren" };
     }
     if (isForeignDominant(left) && isChineseDominant(right)) {
-      return { speaker, orig: left, zh: right };
+      // Guard against bare speaker+action like "Football Player 1（拎起一块披萨，嗤笑）"
+      if (!inl) {
+        const leftWords = left.split(/\s+/).filter(Boolean).length;
+        const leftHasPunct = /[.,!?;:¡¿]/.test(left);
+        const rightHasEnd = /[.!?。！？…]$/.test(right);
+        if (!leftHasPunct && leftWords <= 4 && !rightHasEnd && right.length <= 28) {
+          return null;
+        }
+      }
+      return { speaker, orig: left, zh: right, format: "inline_paren" };
     }
   }
 
   return null;
 }
 
-function isEpisodeHeaderLine(line) {
+function parseTableRow(line) {
   const s = String(line || "").trim();
-  if (!s || s.length > 90) return null;
+  if (!s) return null;
+
+  let cols = [];
+  if (s.includes("\t")) {
+    cols = s.split("\t").map((c) => c.trim()).filter(Boolean);
+  } else if (/^\|.+\|$/.test(s) || (s.match(/\|/g) || []).length >= 2) {
+    const trimmed = s.replace(/^\|/, "").replace(/\|$/, "");
+    cols = trimmed.split("|").map((c) => c.trim()).filter(Boolean);
+  } else if (/\s+\|\s+/.test(s)) {
+    cols = s.split(/\s+\|\s+/).map((c) => c.trim()).filter(Boolean);
+  } else if (/\s*=>\s*/.test(s)) {
+    cols = s.split(/\s*=>\s*/).map((c) => c.trim()).filter(Boolean);
+  } else {
+    return null;
+  }
+
+  if (cols.length < 2) return null;
+  // Skip table header rows (e.g. "角色 | 中文 | 英文" or "英文\t中文与制作含义")
+  const joinedHeader = cols.join(" ").toLowerCase();
+  if (
+    /^(?:角色|人物|speaker|character|序号|#)?\s*(?:英文|英语|西语|西班牙语|外文|原文|english|spanish|original)\s+(?:中文|中译|译文|中文对照|中文与制作含义|chinese|translation)$/.test(
+      joinedHeader
+    ) ||
+    cols.every((c) =>
+      /^(?:序号|#|集数|场次|角色|人物|说话人|中文|中译|译文|中文对照|中文与制作含义|英文|英语|西语|西班牙语|外文|原文|备注|english|spanish|chinese|speaker|character|original|translation|note)$/i.test(
+        c
+      )
+    )
+  ) {
+    return null;
+  }
+
+  const zhCol = cols.find((c) => isChineseDominant(c));
+  const fgCol = cols.find((c) => c !== zhCol && isForeignDominant(c));
+  if (!zhCol || !fgCol) return null;
+
+  const speakerCol = cols.find((c) => c !== zhCol && c !== fgCol && c.length <= 28 && !/[.!?。！？]/.test(c));
+  return {
+    speaker: speakerCol || "",
+    zh: stripLeadingStageDir(zhCol),
+    orig: stripLeadingStageDir(fgCol),
+    format: "table_delimited"
+  };
+}
+
+function isEpisodeHeaderLine(line) {
+  let s = String(line || "").trim();
+  if (!s || s.length > 100) return null;
   if (/^[△▲▶★•]/.test(s)) return null;
 
-  let m = s.match(/^第\s*(\d{1,3})\s*集(?:\s|$|[：:·\-—])/);
+  // Strip optional markdown heading prefix, bold markers, or wrapping brackets
+  s = s.replace(/^#{1,4}\s+/, "").replace(/^\*\*(.+)\*\*$/, "$1").trim();
+  if (/^【.+】$/.test(s) || /^\[.+\]$/.test(s)) {
+    s = s.slice(1, -1).trim();
+  }
+
+  let m = s.match(/^第\s*(\d{1,3})\s*集(?:\s|$|[：:·\-—｜|\]】])/);
   if (m) return { epNum: parseInt(m[1], 10), title: s, isForeign: false };
 
-  m = s.match(/^第\s*([零〇一二两三四五六七八九十百]{1,6})\s*集(?:\s|$|[：:·\-—])/);
+  m = s.match(/^第\s*([零〇一二两三四五六七八九十百]{1,6})\s*集(?:\s|$|[：:·\-—｜|\]】])/);
   if (m) {
     const num = chineseNumToInt(m[1]);
     if (num) return { epNum: num, title: s, isForeign: false };
   }
 
-  m = s.match(/^(?:Episodio|Episode|EP|Cap[ií]tulo)\s*\.?\s*(\d{1,3})(?:\s|$|[：:·\-—])/i);
+  m = s.match(/^(?:Episodio|Episode|EP|Cap[ií]tulo|E)\s*\.?\s*(\d{1,3})(?:\s|$|[：:·\-—｜|\]】])/i);
   if (m) return { epNum: parseInt(m[1], 10), title: s, isForeign: true };
 
   return null;
@@ -248,11 +460,18 @@ function isIgnorableMetaLine(line) {
   const s = String(line || "").trim();
   if (!s) return true;
   if (/^[△▲▶]/.test(s)) return true;
-  if (/^\d{1,3}-\d{1,3}\s+/.test(s)) return true; // Scene header e.g. "1-1 夜 内 ..."
-  if (/^(出场人物|人物|场景|时间|地点|本集|字幕|画外字幕|Personajes|Escena|Lugar|Subt[ií]tulos?|Texto en pantalla|Nota|Leyenda|图例|类型|体量|语言|版本|一句话故事)\s*[：:]/i.test(s)) {
+  if (/^[-=—_]{3,}$/.test(s)) return true; // horizontal rule
+  if (/^\|?[\s:-]+\|[\s|:-]*$/.test(s)) return true; // markdown table separator
+  if (/^\d{1,3}-\d{1,3}[A-Za-z]?\s+/.test(s)) return true; // Scene header e.g. "1-1 夜 内 ...", "24-2A 夜 内 ..."
+  if (/^[（(\[【](?:全剧终|本集完|完|闪回开始|闪回结束|字幕结束|转场)[）)\]】]$/.test(s)) return true;
+  if (
+    /^(出场人物|人物|角色|场次|场景|时间|地点|本集|字幕|画外字幕|说明|备注|注|图例|类型|体量|语言|版本|一句话故事|故事梗概|核心梗概|核心设定|核心亮点|世界观|人物小传|人物目标|核心阻碍|短剧类型|目标受众|题材类型|风格元素|姓名|年龄|定位|性别|性格|样子|身份|想要|怕的|怕的、瞒着的|受压时|说话|和谁|这一路|Personajes|Escena|Lugar|Subt[ií]tulos?|Texto en pantalla|Nota|Note|Leyenda|Género|Formato|Idioma|Versión|Historia|Espacio)\s*[：:]/i.test(
+      s
+    )
+  ) {
     return true;
   }
-  if (/^[【\[](?:场景|镜头|画面|字幕|片尾|片头|过渡|转场|音效)/.test(s)) return true;
+  if (/^[【\[](?:场景|镜头|画面|字幕|片尾|片头|过渡|转场|音效|闪回)/.test(s)) return true;
   return false;
 }
 
@@ -416,221 +635,359 @@ export function parseBilingualScriptText(rawText, fileName = "") {
     return episodes[key];
   };
 
-  let pendingZh = null; // { speaker, text }
-  let pendingForeign = null; // { speaker, text }
+  const formatCounts = {};
+  const recordFormat = (fmt) => {
+    if (!fmt) return;
+    formatCounts[fmt] = (formatCounts[fmt] || 0) + 1;
+  };
 
-  const flushPendingPair = () => {
-    if (currentEp && pendingZh && pendingForeign) {
-      turnCounter++;
-      pushTurnPairs(
-        currentEp,
-        pendingZh.speaker || pendingForeign.speaker || "",
-        pendingZh.text,
-        pendingForeign.text,
-        turnCounter
-      );
-      pendingZh = null;
-      pendingForeign = null;
+  let totalZhCandidates = 0;
+  let totalFgCandidates = 0;
+
+  const parseLinesIntoEpisode = (epObj, epLines) => {
+    let pendingZh = null; // { speaker, text, kind }
+    let pendingForeign = null; // { speaker, text, kind }
+    let pendingSpeaker = "";
+    let actionStreak = 0;
+    const unmatchedZh = [];
+    const unmatchedFg = [];
+    let firstFlushInfo = null;
+    let tc = epObj.turns.length;
+
+    const flushPending = () => {
+      if (pendingZh && pendingForeign) {
+        tc++;
+        let fmt = "alternating_lines";
+        if (pendingZh.kind === "label" && pendingForeign.kind === "speaker_3") fmt = "three_line_label";
+        else if (pendingForeign.kind === "label" && pendingZh.kind === "speaker_3") fmt = "three_line_label";
+        else if (pendingZh.kind === "paren_next" || pendingForeign.kind === "paren_next") fmt = "inline_paren";
+        else if (pendingZh.kind === "label" || pendingForeign.kind === "label") fmt = "two_line_label";
+        else if (pendingZh.kind === "header" && pendingForeign.kind === "header") fmt = "four_line_block";
+        else if (pendingZh.kind === "inline" && pendingForeign.kind === "inline") fmt = "two_line_speaker";
+        recordFormat(fmt);
+        if (!firstFlushInfo) {
+          firstFlushInfo = { fmt, zh: pendingZh, fg: pendingForeign };
+        }
+        pushTurnPairs(
+          epObj,
+          pendingZh.speaker || pendingForeign.speaker || pendingSpeaker || "",
+          pendingZh.text,
+          pendingForeign.text,
+          tc
+        );
+        pendingZh = null;
+        pendingForeign = null;
+        pendingSpeaker = "";
+      }
+    };
+
+    const setZh = (obj) => {
+      if (pendingZh && !pendingForeign) unmatchedZh.push(pendingZh);
+      pendingZh = obj;
+      totalZhCandidates++;
+      if (pendingForeign) flushPending();
+    };
+
+    const setFg = (obj) => {
+      if (pendingForeign && !pendingZh) unmatchedFg.push(pendingForeign);
+      pendingForeign = obj;
+      totalFgCandidates++;
+      if (pendingZh) flushPending();
+    };
+
+    for (let i = 0; i < epLines.length; i++) {
+      const line = epLines[i];
+
+      if (/^[△▲▶]/.test(line)) {
+        actionStreak++;
+        if (actionStreak >= 2) {
+          if (pendingZh && !pendingForeign) unmatchedZh.push(pendingZh);
+          if (pendingForeign && !pendingZh) unmatchedFg.push(pendingForeign);
+          pendingZh = null;
+          pendingForeign = null;
+          pendingSpeaker = "";
+        }
+        continue;
+      }
+      actionStreak = 0;
+
+      if (isIgnorableMetaLine(line)) {
+        if (pendingZh && !pendingForeign) unmatchedZh.push(pendingZh);
+        if (pendingForeign && !pendingZh) unmatchedFg.push(pendingForeign);
+        pendingZh = null;
+        pendingForeign = null;
+        pendingSpeaker = "";
+        continue;
+      }
+
+      if (isPureStageDirectionLine(line)) {
+        // Parenthesized next-line translation (e.g. "塞巴斯蒂安：Subió tres libras.\n（他重了三磅。整夜都能安睡。）")
+        const inner = line.slice(1, -1).trim();
+        const hasSentPunct = /[。！？…!?]/.test(inner);
+        if (pendingForeign && !pendingZh && hasSentPunct && isChineseDominant(inner)) {
+          setZh({
+            speaker: pendingForeign.speaker || pendingSpeaker || "",
+            text: inner,
+            kind: "paren_next"
+          });
+          continue;
+        }
+        if (pendingZh && !pendingForeign && hasSentPunct && isForeignDominant(inner)) {
+          setFg({
+            speaker: pendingZh.speaker || pendingSpeaker || "",
+            text: inner,
+            kind: "paren_next"
+          });
+          continue;
+        }
+        continue;
+      }
+
+      // Format D: Same-line bilingual dialogue ("{外语}（中文）" or "中文（外语）")
+      const sameLine = parseSameLineBilingualDialogue(line);
+      if (sameLine) {
+        flushPending();
+        pendingZh = null;
+        pendingForeign = null;
+        pendingSpeaker = "";
+        tc++;
+        recordFormat(sameLine.format);
+        totalZhCandidates++;
+        totalFgCandidates++;
+        pushTurnPairs(epObj, sameLine.speaker, sameLine.zh, sameLine.orig, tc);
+        continue;
+      }
+
+      // Format C: Tab / Markdown pipe / " | " / " => " table row
+      const tbl = parseTableRow(line);
+      if (tbl) {
+        flushPending();
+        pendingZh = null;
+        pendingForeign = null;
+        pendingSpeaker = "";
+        tc++;
+        recordFormat(tbl.format);
+        totalZhCandidates++;
+        totalFgCandidates++;
+        pushTurnPairs(epObj, tbl.speaker, tbl.zh, tbl.orig, tc);
+        continue;
+      }
+
+      // Format L: Explicit language-label line ("中译 ...", "西语：...", "[EN] ...")
+      const labeled = parseLanguageLabelLine(line);
+      if (labeled) {
+        if (labeled.lang === "zh") {
+          setZh({
+            speaker: pendingForeign?.speaker || pendingSpeaker || "",
+            text: labeled.text,
+            kind: "label"
+          });
+        } else {
+          setFg({
+            speaker: pendingZh?.speaker || pendingSpeaker || "",
+            text: labeled.text,
+            kind: "label"
+          });
+        }
+        continue;
+      }
+
+      // Format A: 4-line speaker header ("角色（动作）：" followed by dialogue on next line)
+      const spkHdr = parseSpeakerHeaderLine(line);
+      if (spkHdr && i + 1 < epLines.length) {
+        const nextLine = epLines[i + 1];
+        if (
+          !isEpisodeHeaderLine(nextLine) &&
+          !isIgnorableMetaLine(nextLine) &&
+          !parseSpeakerHeaderLine(nextLine) &&
+          !isPureStageDirectionLine(nextLine)
+        ) {
+          const nextClean = stripLeadingStageDir(nextLine);
+          if (isChineseDominant(nextClean)) {
+            i++;
+            setZh({ speaker: spkHdr.speaker, text: nextClean, kind: "header" });
+            continue;
+          }
+          if (isForeignDominant(nextClean)) {
+            i++;
+            setFg({ speaker: spkHdr.speaker, text: nextClean, kind: "header" });
+            continue;
+          }
+        }
+      }
+      if (spkHdr) {
+        pendingSpeaker = spkHdr.speaker;
+        continue;
+      }
+
+      // Format E: Bare (colon-less) speaker line ("Football Player 1（拎起披萨）")
+      const bareSpk = parseBareSpeakerLine(line);
+      if (bareSpk) {
+        pendingSpeaker = bareSpk;
+        continue;
+      }
+
+      // Format B: Inline "Speaker: (stageDir) dialogue"
+      const inline = parseInlineSpeakerDialogue(line);
+      if (inline) {
+        const cleanTxt = stripLeadingStageDir(inline.text);
+        if (isChineseDominant(cleanTxt)) {
+          setZh({ speaker: inline.speaker, text: cleanTxt, kind: "inline" });
+          continue;
+        }
+        if (isForeignDominant(cleanTxt)) {
+          setFg({ speaker: inline.speaker, text: cleanTxt, kind: "inline" });
+          continue;
+        }
+        // Short reply with Chinese speaker name (e.g. "Tiffany（接通）：Jake？") — skip instead of leaking
+        continue;
+      }
+
+      // Plain dialogue line (either alternating or part of a 3-line speaker/foreign/label block)
+      const cleanLine = stripLeadingStageDir(line);
+      if (isChineseDominant(cleanLine)) {
+        setZh({ speaker: pendingSpeaker, text: cleanLine, kind: pendingSpeaker ? "speaker_3" : "plain" });
+      } else if (isForeignDominant(cleanLine)) {
+        setFg({ speaker: pendingSpeaker, text: cleanLine, kind: pendingSpeaker ? "speaker_3" : "plain" });
+      }
+    }
+
+    flushPending();
+    if (pendingZh && !pendingForeign) unmatchedZh.push(pendingZh);
+    if (pendingForeign && !pendingZh) unmatchedFg.push(pendingForeign);
+
+    // Format S: Same-episode split-block fallback (all Chinese dialogue followed by all Foreign dialogue)
+    if (
+      epObj.pairs.length === 1 &&
+      firstFlushInfo &&
+      firstFlushInfo.fmt === "alternating_lines" &&
+      unmatchedZh.length >= 2 &&
+      unmatchedZh.length === unmatchedFg.length
+    ) {
+      const fullZh = [...unmatchedZh, firstFlushInfo.zh];
+      const fullFg = [firstFlushInfo.fg, ...unmatchedFg];
+      epObj.pairs = [];
+      epObj.turns = [];
+      if (formatCounts.alternating_lines > 0) {
+        formatCounts.alternating_lines--;
+        if (formatCounts.alternating_lines === 0) delete formatCounts.alternating_lines;
+      }
+      tc = 0;
+      for (let k = 0; k < fullZh.length; k++) {
+        tc++;
+        recordFormat("split_blocks");
+        pushTurnPairs(
+          epObj,
+          fullZh[k].speaker || fullFg[k].speaker || "",
+          fullZh[k].text,
+          fullFg[k].text,
+          tc
+        );
+      }
+    } else if (epObj.pairs.length === 0 && unmatchedZh.length >= 3 && unmatchedZh.length === unmatchedFg.length) {
+      for (let k = 0; k < unmatchedZh.length; k++) {
+        tc++;
+        recordFormat("split_blocks");
+        pushTurnPairs(
+          epObj,
+          unmatchedZh[k].speaker || unmatchedFg[k].speaker || "",
+          unmatchedZh[k].text,
+          unmatchedFg[k].text,
+          tc
+        );
+      }
     }
   };
 
+  // Group raw lines by episode header
+  const rawEpBuckets = [];
+  let currentBucket = null;
+  let sawAnyEpHeader = false;
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-
-    // Check episode header
     const epHdr = isEpisodeHeaderLine(line);
     if (epHdr) {
-      flushPendingPair();
-      pendingZh = null;
-      pendingForeign = null;
-      currentEp = ensureEpisode(epHdr.epNum, epHdr.isForeign ? "" : epHdr.title);
-      turnCounter = currentEp.turns.length;
+      sawAnyEpHeader = true;
+      currentBucket = {
+        epObj: ensureEpisode(epHdr.epNum, epHdr.isForeign ? "" : epHdr.title),
+        lines: []
+      };
+      rawEpBuckets.push(currentBucket);
       continue;
     }
-
-    // Skip front-matter before Episode 1 unless no episode headers exist in entire file
-    if (!currentEp) {
-      continue;
-    }
-
-    if (isIgnorableMetaLine(line)) {
-      pendingZh = null;
-      pendingForeign = null;
-      continue;
-    }
-
-    // Format D: Same-line bilingual dialogue ("角色：中文（外语）" or "角色：{外语}（中文）")
-    const sameLine = parseSameLineBilingualDialogue(line);
-    if (sameLine) {
-      flushPendingPair();
-      pendingZh = null;
-      pendingForeign = null;
-      turnCounter++;
-      pushTurnPairs(currentEp, sameLine.speaker, sameLine.zh, sameLine.orig, turnCounter);
-      continue;
-    }
-
-    // Format C: Tab or " | " or " => " separated bilingual row
-    if (line.includes("\t") || /\s+\|\s+/.test(line) || /\s*=>\s*/.test(line)) {
-      const cols = line
-        .split(/\t|\s+\|\s+|\s*=>\s*/)
-        .map((c) => c.trim())
-        .filter(Boolean);
-      if (cols.length >= 2) {
-        const zhCol = cols.find((c) => isChineseDominant(c));
-        const fgCol = cols.find((c) => isForeignDominant(c));
-        if (zhCol && fgCol) {
-          turnCounter++;
-          pushTurnPairs(currentEp, "", zhCol, fgCol, turnCounter);
-          pendingZh = null;
-          pendingForeign = null;
-          continue;
-        }
-      }
-    }
-
-    // Format A: 4-line speaker header + dialogue block
-    const spkHdr = parseSpeakerHeaderLine(line);
-    if (spkHdr && i + 1 < lines.length) {
-      const nextLine = lines[i + 1];
-      if (!isEpisodeHeaderLine(nextLine) && !isIgnorableMetaLine(nextLine) && !parseSpeakerHeaderLine(nextLine)) {
-        if (isChineseDominant(nextLine)) {
-          pendingZh = { speaker: spkHdr.speaker, text: nextLine };
-          if (pendingForeign) flushPendingPair();
-          i++;
-          continue;
-        }
-        if (isForeignDominant(nextLine)) {
-          pendingForeign = { speaker: spkHdr.speaker, text: nextLine };
-          if (pendingZh) flushPendingPair();
-          i++;
-          continue;
-        }
-      }
-    }
-    if (spkHdr) {
-      continue;
-    }
-
-    // Format B: inline "Speaker: text"
-    const inline = parseInlineSpeakerDialogue(line);
-    if (inline) {
-      if (isChineseDominant(inline.text)) {
-        pendingZh = { speaker: inline.speaker, text: inline.text };
-        if (pendingForeign) flushPendingPair();
-        continue;
-      }
-      if (isForeignDominant(inline.text)) {
-        pendingForeign = { speaker: inline.speaker, text: inline.text };
-        if (pendingZh) flushPendingPair();
-        continue;
-      }
-    }
-
-    // Plain alternating bilingual lines inside an episode
-    if (isChineseDominant(line)) {
-      pendingZh = { speaker: "", text: line };
-      if (pendingForeign) flushPendingPair();
-    } else if (isForeignDominant(line)) {
-      pendingForeign = { speaker: "", text: line };
-      if (pendingZh) flushPendingPair();
+    if (currentBucket) {
+      currentBucket.lines.push(line);
     }
   }
-  flushPendingPair();
 
-  // Fallback for single-episode pasted script without any "第N集" header
-  const epKeys = Object.keys(episodes);
-  if (epKeys.length === 0 && lines.length >= 2) {
-    const ep1 = ensureEpisode(1, "第1集");
-    let pZh = null;
-    let pFg = null;
-    let tc = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (isIgnorableMetaLine(line)) continue;
-      const sameLine = parseSameLineBilingualDialogue(line);
-      if (sameLine) {
-        tc++;
-        pushTurnPairs(ep1, sameLine.speaker, sameLine.zh, sameLine.orig, tc);
-        pZh = null;
-        pFg = null;
-        continue;
-      }
-      if (line.includes("\t")) {
-        const cols = line.split("\t").map((c) => c.trim()).filter(Boolean);
-        const z = cols.find((c) => isChineseDominant(c));
-        const f = cols.find((c) => isForeignDominant(c));
-        if (z && f) {
-          tc++;
-          pushTurnPairs(ep1, "", z, f, tc);
-          continue;
-        }
-      }
-      const spk = parseSpeakerHeaderLine(line);
-      if (spk && i + 1 < lines.length) {
-        const nxt = lines[i + 1];
-        if (isChineseDominant(nxt)) {
-          pZh = { speaker: spk.speaker, text: nxt };
-          if (pFg) {
-            tc++;
-            pushTurnPairs(ep1, pZh.speaker || pFg.speaker, pZh.text, pFg.text, tc);
-            pZh = null;
-            pFg = null;
-          }
-          i++;
-          continue;
-        }
-        if (isForeignDominant(nxt)) {
-          pFg = { speaker: spk.speaker, text: nxt };
-          if (pZh) {
-            tc++;
-            pushTurnPairs(ep1, pZh.speaker || pFg.speaker, pZh.text, pFg.text, tc);
-            pZh = null;
-            pFg = null;
-          }
-          i++;
-          continue;
-        }
-      }
-      if (spk) {
-        continue;
-      }
-      const inl = parseInlineSpeakerDialogue(line);
-      const txt = inl ? inl.text : line;
-      const spName = inl ? inl.speaker : "";
-      if (isChineseDominant(txt)) {
-        pZh = { speaker: spName, text: txt };
-        if (pFg) {
-          tc++;
-          pushTurnPairs(ep1, pZh.speaker || pFg.speaker, pZh.text, pFg.text, tc);
-          pZh = null;
-          pFg = null;
-        }
-      } else if (isForeignDominant(txt)) {
-        pFg = { speaker: spName, text: txt };
-        if (pZh) {
-          tc++;
-          pushTurnPairs(ep1, pZh.speaker || pFg.speaker, pZh.text, pFg.text, tc);
-          pZh = null;
-          pFg = null;
-        }
-      }
+  if (sawAnyEpHeader) {
+    for (const bucket of rawEpBuckets) {
+      parseLinesIntoEpisode(bucket.epObj, bucket.lines);
     }
+  } else if (lines.length >= 2) {
+    const ep1 = ensureEpisode(1, "第1集");
+    parseLinesIntoEpisode(ep1, lines);
   }
 
   const finalEpKeys = Object.keys(episodes).filter((k) => episodes[k].pairs.length > 0);
-  const cleanedEpisodes = {};
+  let cleanedEpisodes = {};
   let totalPairs = 0;
+  let esHits = 0;
+  let enHits = 0;
   for (const k of finalEpKeys) {
     cleanedEpisodes[k] = episodes[k];
     totalPairs += episodes[k].pairs.length;
+    for (const p of episodes[k].pairs) {
+      if (/[¡¿ñáéíóúü]/i.test(p.orig)) esHits++;
+      else if (/\b(the|you|your|don't|what|this|that|with|is|are|was|will)\b/i.test(p.orig)) enHits++;
+    }
+  }
+
+  let finalEpCount = finalEpKeys.length;
+  // Whole-document monolingual guard: reject 1–4 accidental false pairs in long monolingual scripts
+  if (totalPairs > 0 && totalPairs <= 4 && lines.length >= 40) {
+    const imbalance = Math.min(totalZhCandidates, totalFgCandidates) / Math.max(1, Math.max(totalZhCandidates, totalFgCandidates));
+    if (imbalance < 0.12) {
+      cleanedEpisodes = {};
+      totalPairs = 0;
+      finalEpCount = 0;
+    }
+  }
+
+  let detectedFormat = "monolingual";
+  if (totalPairs > 0) {
+    let topCount = 0;
+    for (const [k, cnt] of Object.entries(formatCounts)) {
+      if (cnt > topCount) {
+        topCount = cnt;
+        detectedFormat = k;
+      }
+    }
+  }
+
+  const foreignLang = totalPairs === 0 ? "unknown" : esHits >= enHits ? "es" : "en";
+  let monolingualHint = "";
+  if (totalPairs === 0) {
+    if (totalZhCandidates >= totalFgCandidates * 3 && totalZhCandidates > 0) {
+      monolingualHint = "检测到该文件似乎是纯中文剧本（未包含外语对白对照），请导入包含中文和外语双语台词的版本。";
+    } else if (totalFgCandidates >= totalZhCandidates * 3 && totalFgCandidates > 0) {
+      monolingualHint = "检测到该文件似乎是纯外语剧本（未包含中文翻译对照），请导入包含中文译文的双语对照版本。";
+    } else {
+      monolingualHint = "未在文件中识别出可配对的中/外双语台词，请确认文件是双语对照剧本（支持同行括号、花括号、双行、四行、三行中译、表格/Markdown/Word 表格等）。";
+    }
   }
 
   return {
     title: String(fileName || "双语剧本").replace(/\.[^.]+$/, ""),
     fileName: fileName || "",
-    totalEpisodes: finalEpKeys.length,
+    totalEpisodes: finalEpCount,
     totalPairs,
+    detectedFormat,
+    formatLabel: FORMAT_LABELS[detectedFormat] || FORMAT_LABELS.monolingual,
+    foreignLang,
+    formatCounts,
+    monolingualHint,
     episodes: cleanedEpisodes
   };
 }
