@@ -820,7 +820,7 @@ async function runBatchExportJob(job, cfg) {
 
     const child = spawn(
       "powershell.exe",
-      ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", cmdLine],
+      ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePsCommand(`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${cmdLine}`)],
       { windowsHide: true }
     );
     activeChild = child;

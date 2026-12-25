@@ -277,11 +277,14 @@ if ($EndEp -lt $StartEp) { $EndEp = $StartEp }
 
 $calib = Load-Calib -Path $CalibPath
 
-# WinRT OCR setup
-[void][Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
-[void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
-[void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Foundation, ContentType = WindowsRuntime]
-[void][Windows.Storage.Streams.DataWriter, Windows.Foundation, ContentType = WindowsRuntime]
+# WinRT OCR setup (explicitly preload ALL WinRT types used below for PowerShell 5.1)
+[void][Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
+[void][Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType = WindowsRuntime]
+[void][Windows.Media.Ocr.OcrResult, Windows.Media.Ocr, ContentType = WindowsRuntime]
+[void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+[void][Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+[void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
+[void][Windows.Storage.Streams.DataWriter, Windows.Storage.Streams, ContentType = WindowsRuntime]
 
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
   $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
@@ -294,8 +297,19 @@ function Await-WinRtOp {
   return $t.Result
 }
 
-$ocrLang = [Windows.Globalization.Language]::new("zh-Hans-CN")
-$ocrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($ocrLang)
+$ocrEngine = $null
+$zhLang = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages |
+  Where-Object { $_.LanguageTag -like "zh*" } |
+  Select-Object -First 1
+if ($zhLang) {
+  $ocrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($zhLang)
+}
+if (-not $ocrEngine) {
+  try {
+    $ocrLang = [Windows.Globalization.Language]::new("zh-Hans-CN")
+    $ocrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($ocrLang)
+  } catch {}
+}
 if (-not $ocrEngine) {
   $ocrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 }
@@ -570,7 +584,7 @@ function Apply-CoverImage {
   $cy = [int]($win.Y + $win.H * 0.58)
   $cw = [int]($win.W * 0.17)
   $ch = [int]($win.H * 0.34)
-  $coverBtns = @(Invoke-OcrMatches -X $cx -Y $cy -W $cw -H $ch -Pattern "封面" -Scale 2.0)
+  $coverBtns = @(Invoke-OcrMatches -X $cx -Y $cy -W $cw -H $ch -Pattern "(?:封|圭寸)面" -Scale 2.0)
   if ($coverBtns.Count -eq 0) {
     Write-Output "STEP:${EpNum}:cover_warn:未识别到时间线左侧「封面」按钮"
     return
@@ -649,7 +663,7 @@ function Hide-SubtitleTracks {
   $hy = [int]($win.Y + $win.H * 0.57)
   $hw = [int]($win.W * 0.085)
   $hh = [int]($win.H * 0.31)
-  $tHits = @(Invoke-OcrMatches -X $hx -Y $hy -W $hw -H $hh -Pattern "T\d?" -Scale 2.0)
+  $tHits = @(Invoke-OcrMatches -X $hx -Y $hy -W $hw -H $hh -Pattern "[Tt](?:\d|I|l)?" -Scale 2.0)
 
   $targets = @()
   if ($CalibObj -and $CalibObj.subEye) {

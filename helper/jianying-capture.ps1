@@ -78,11 +78,14 @@ if (-not (Test-Path -LiteralPath $OutputDir)) {
   New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 }
 
-# Load WinRT OCR types & generic AsTask helper
-[void][Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
-[void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
-[void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Foundation, ContentType = WindowsRuntime]
-[void][Windows.Storage.Streams.DataWriter, Windows.Foundation, ContentType = WindowsRuntime]
+# Load WinRT OCR types & generic AsTask helper (explicitly preload ALL types for PowerShell 5.1)
+[void][Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
+[void][Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType = WindowsRuntime]
+[void][Windows.Media.Ocr.OcrResult, Windows.Media.Ocr, ContentType = WindowsRuntime]
+[void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+[void][Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
+[void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
+[void][Windows.Storage.Streams.DataWriter, Windows.Storage.Streams, ContentType = WindowsRuntime]
 
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
   $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
@@ -95,8 +98,19 @@ function Await-WinRtOp {
   return $t.Result
 }
 
-$ocrLang = [Windows.Globalization.Language]::new("zh-Hans-CN")
-$ocrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($ocrLang)
+$ocrEngine = $null
+$zhLang = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages |
+  Where-Object { $_.LanguageTag -like "zh*" } |
+  Select-Object -First 1
+if ($zhLang) {
+  $ocrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($zhLang)
+}
+if (-not $ocrEngine) {
+  try {
+    $ocrLang = [Windows.Globalization.Language]::new("zh-Hans-CN")
+    $ocrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($ocrLang)
+  } catch {}
+}
 if (-not $ocrEngine) {
   $ocrEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 }
