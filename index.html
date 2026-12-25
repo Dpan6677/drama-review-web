@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=35" />
+  <link rel="stylesheet" href="./styles.css?v=36" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -525,6 +525,11 @@
         支持导入 <code>.docx</code>、<code>.pdf</code> 或 <code>.txt</code> 中西/中英双语剧本（纯本地解析，不上传）。<br />
         导入后：视频台词与本集剧本高度吻合时<b>直接采用剧本原版中文</b>（零机翻味）；若 AI 视频念错/乱编，会<b>如实翻译并标黄提醒「⚠️ 偏离」</b>，并列出本集疑似漏念的台词。
       </div>
+      <div id="scriptBindBar" style="display:none; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; padding:8px 10px; border-radius:8px; background:var(--panel-soft); border:1px solid var(--border); font-size:12px;">
+        <span style="font-weight:700; color:var(--text);">对应剧本分集：</span>
+        <select id="selScriptEpOverride" class="btn btn-sm" style="max-width:260px;"></select>
+        <button class="btn btn-sm" type="button" id="btnAutoMapScriptSeq" title="按右侧分集列表从上到下的顺序，依次绑定为剧本第 1 集、第 2 集……">🔢 按分集顺序一键映射</button>
+      </div>
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:10px;">
         <button class="btn btn-primary btn-sm" type="button" id="btnPickScriptFile">📂 导入/更换双语剧本 (.docx/.pdf/.txt)</button>
         <button class="btn btn-green btn-sm" type="button" id="btnApplyScriptToEp" style="display:none;" title="保留当前已听写的外文原文，立刻用双语剧本重新对齐并刷新本集中文字幕（秒完成）">↻ 用剧本秒刷本集字幕</button>
@@ -629,6 +634,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=35"></script>
+  <script type="module" src="./js/app.js?v=36"></script>
 </body>
 </html>

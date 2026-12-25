@@ -1,4 +1,4 @@
-import { alignCuesWithBilingualScript } from "./script-matcher.js?v=35";
+import { alignCuesWithBilingualScript } from "./script-matcher.js?v=36";
 
 const CACHE_KEY = "drama_pure_trans_cache_v4";
 const LLM_CONFIG_KEY = "drama_cloud_llm_config_v1";

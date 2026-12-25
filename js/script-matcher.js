@@ -27,29 +27,100 @@ function chineseNumToInt(str) {
 }
 
 export function extractEpisodeNumber(label) {
-  const s = String(label || "").trim();
+  let s = String(label || "").trim();
   if (!s) return null;
 
-  let m = s.match(/第\s*(\d{1,3})\s*[集话回幕]/);
-  if (m) return parseInt(m[1], 10);
+  // Strip common media/script file extensions
+  s = s.replace(/\.(mp4|mov|mkv|webm|m4v|avi|flv|wmv|srt|vtt|docx|pdf|txt|md)$/i, "").trim();
+  if (!s) return null;
 
-  m = s.match(/第\s*([零〇一二两三四五六七八九十百]{1,6})\s*[集话回幕]/);
+  // Strip date tokens (e.g. 26.12.25, 2026-12-25, 2026/12/25, 20261225) so dates never masquerade as episode numbers
+  const noDates = s
+    .replace(
+      /(?:^|[\s_\-【\[(])(?:20\d{2}|\d{2})[.\-/](?:0?[1-9]|1[0-2])[.\-/](?:0?[1-9]|[12]\d|3[01])(?=$|[\s_\-】\])])/g,
+      " "
+    )
+    .replace(/(?:^|[\s_\-【\[(])20\d{6}(?=$|[\s_\-】\])])/g, " ")
+    .trim();
+  if (!noDates) return null;
+
+  // 1. Explicit "第N集/话/回/幕/期"
+  let m = noDates.match(/第\s*(\d{1,3})\s*[集话回幕期]/);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (n >= 1 && n <= 300) return n;
+  }
+
+  // 2. Chinese numeral "第十二集"
+  m = noDates.match(/第\s*([零〇一二两三四五六七八九十百]{1,6})\s*[集话回幕期]/);
   if (m) return chineseNumToInt(m[1]);
 
-  m = s.match(/(?:^|[\s_\-【\[(])(?:ep|episode|episodio|cap[ií]tulo|e)\s*\.?\s*(\d{1,3})(?=$|[\s_\-】\])：:.])/i);
-  if (m) return parseInt(m[1], 10);
+  // 3. Bare "12集/话/回/幕" anywhere (e.g. "被司机绑架12集", "【12集】")
+  m = noDates.match(/(?<!\d)0*(\d{1,3})\s*[集话回幕]/);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (n >= 1 && n <= 300) return n;
+  }
 
-  m = s.match(/(?:^|[\s_\-【\[(])s\d{1,2}\s*e\s*0*(\d{1,3})(?=$|[\s_\-】\])：:.])/i);
-  if (m) return parseInt(m[1], 10);
+  // 4. Season+Episode "S01E01", "剧名S1E05诊室"
+  m = noDates.match(/(?<![A-Za-z])s\d{1,2}\s*e\s*0*(\d{1,3})(?!\d)/i);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (n >= 1 && n <= 300) return n;
+  }
 
-  m = s.match(/^0*(\d{1,3})(?:$|[\s_\-.\u3001\u00B7集话回幕])/);
-  if (m) return parseInt(m[1], 10);
+  // 5. "EP01", "Episode 1", "Episodio 1", "Cap.05" (allow CJK directly adjacent, reject "step1"/"keep2")
+  m = noDates.match(/(?<![A-Za-z])(?:ep|episode|episodio|cap[ií]tulo|cap)\s*[._\-#]?\s*0*(\d{1,3})(?!\d)/i);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (n >= 1 && n <= 300) return n;
+  }
 
-  if (!/(?:p|fps|bit|mb|kb|s|秒)$/i.test(s)) {
-    m = s.match(/(?:^|[\s_\-])0*(\d{1,3})$/);
+  // 6. Short "E01", "剧名E01开场", "E1_01" (reject "scene1"/"take1"/"file1")
+  m = noDates.match(/(?<![A-Za-z0-9])e\s*[._\-#]?\s*0*(\d{1,3})(?![0-9A-Za-z])/i);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (n >= 1 && n <= 300) return n;
+  }
+
+  // 7. "第01", "第1_开场" (exclude "第1段/场/幕/秒/分/天/次/遍/版")
+  m = noDates.match(/第\s*0*(\d{1,3})(?!\d|[段场幕秒分天次遍版])/);
+  if (m) {
+    const n = parseInt(m[1], 10);
+    if (n >= 1 && n <= 300) return n;
+  }
+
+  // 8. Strip trailing segment/duration/hash suffixes before bare number matching
+  let stemForBare = noDates;
+  let prevStem = "";
+  while (stemForBare !== prevStem) {
+    prevStem = stemForBare;
+    stemForBare = stemForBare
+      .replace(
+        /[_\-\s]*(?:第\s*\d+\s*段|段\s*\d+|片段\s*\d+|clip\s*\d+|part\s*\d+|take\s*\d+|\d+\s*(?:秒|s|p|fps|k|mb|gb)|sht_[a-z0-9]+)$/gi,
+        ""
+      )
+      .trim();
+  }
+
+  if (stemForBare) {
+    // Leading bare number e.g. "01", "01诊室", "01-逃亡", "1.诊室", "1、开场" (skip "15秒", "30fps", "720p", "3段", "2026年")
+    m = stemForBare.match(/^0*(\d{1,3})(?=$|[\s_\-.\u3001\u00B7\u4e00-\u9fff])/);
     if (m) {
-      const n = parseInt(m[1], 10);
-      if (n >= 1 && n <= 300) return n;
+      const rest = stemForBare.slice(m[0].length);
+      if (!/^(?:段|秒|s|min|分|p|fps|年|月|日|%|k|mb|gb)\b/i.test(rest) && !/^[段秒分年月日]/.test(rest)) {
+        const n = parseInt(m[1], 10);
+        if (n >= 1 && n <= 300) return n;
+      }
+    }
+
+    // Trailing bare number e.g. "Secuestrada_01", "被司机绑架01", "chofer-12"
+    if (!/(?:p|fps|bit|mb|kb|s|秒|段|分|天)$/i.test(stemForBare)) {
+      m = stemForBare.match(/(?:^|[\s_\-\u4e00-\u9fff])0*(\d{1,3})$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n >= 1 && n <= 300) return n;
+      }
     }
   }
 
@@ -1819,4 +1890,83 @@ export function alignCuesWithBilingualScript(origLines, scriptPairs, cueMeta = n
   }
 
   return results;
+}
+
+/**
+ * Identify which script episode matches spoken Whisper cues when folder/file names lack episode numbers.
+ * Returns `{ epKey, epNum, epObj, hits }` on high-confidence unique match, else `null`.
+ */
+export function detectScriptEpisodeByCues(origLines, scriptEpisodes) {
+  if (!Array.isArray(origLines) || !scriptEpisodes || typeof scriptEpisodes !== "object") return null;
+
+  const queries = [];
+  for (const raw of origLines) {
+    const folded = foldForeignText(raw);
+    if (!folded) continue;
+    const words = getWordTokens(folded);
+    if (words.length >= 3 || folded.length >= 12) {
+      queries.push(folded);
+      if (queries.length >= 10) break;
+    }
+  }
+  if (queries.length === 0) return null;
+
+  const ranked = [];
+  for (const [epKey, epObj] of Object.entries(scriptEpisodes)) {
+    const pairs = epObj?.pairs;
+    if (!Array.isArray(pairs) || pairs.length === 0) continue;
+    const foldedPairs = [];
+    for (let i = 0; i < pairs.length; i++) {
+      const f = foldForeignText(pairs[i].orig);
+      if (f.length >= 4) foldedPairs.push(f);
+      const tid = pairs[i].turnId;
+      if (tid) {
+        let comb = pairs[i].orig;
+        for (let span = 2; span <= 3 && i + span - 1 < pairs.length; span++) {
+          if (pairs[i + span - 1].turnId !== tid) break;
+          comb += " " + pairs[i + span - 1].orig;
+          const fc = foldForeignText(comb);
+          if (fc.length >= 4) foldedPairs.push(fc);
+        }
+      }
+    }
+    let hits = 0;
+    let sumScore = 0;
+    let bestSingleScore = 0;
+
+    for (const q of queries) {
+      let bestM = null;
+      let bestScore = 0;
+      for (const pf of foldedPairs) {
+        const m = computeForeignSimilarity(q, pf);
+        if (m.score > bestScore) {
+          bestScore = m.score;
+          bestM = m;
+        }
+      }
+      if (bestScore > bestSingleScore) bestSingleScore = bestScore;
+      const isHit = bestM && (bestScore >= 0.72 || (q.length >= 12 && bestM.containment >= 0.85));
+      if (isHit) {
+        hits++;
+        sumScore += bestScore;
+      }
+    }
+
+    if (hits > 0) {
+      ranked.push({ epKey, epObj, hits, sumScore, bestSingleScore });
+    }
+  }
+
+  if (ranked.length === 0) return null;
+  ranked.sort((a, b) => b.hits - a.hits || b.sumScore - a.sumScore);
+  const best = ranked[0];
+  const runnerUpHits = ranked[1]?.hits || 0;
+
+  if (best.hits >= 2 && best.hits >= runnerUpHits + 1) {
+    return { epKey: best.epKey, epNum: best.epObj.epNum, epObj: best.epObj, hits: best.hits };
+  }
+  if (best.hits === 1 && queries.length <= 2 && best.bestSingleScore >= 0.85 && runnerUpHits === 0) {
+    return { epKey: best.epKey, epNum: best.epObj.epNum, epObj: best.epObj, hits: best.hits };
+  }
+  return null;
 }
