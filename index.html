@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=37" />
+  <link rel="stylesheet" href="./styles.css?v=38" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -85,6 +85,7 @@
       <button class="btn btn-sm" id="btnLlmSettings" title="可选配置 AI 大模型上下文短剧精翻（DeepSeek / Gemini / 硅基流动 / 豆包 / OpenAI 等），未配置时默认免费 Google 跨句合译">✨ AI精翻: 关</button>
       <button class="btn btn-sm" id="btnScriptCompare" title="导入双语剧本 (.docx / .pdf / .txt) 自动按集对照：人物按剧本念直接采用原版地道中文，念错或漏句自动标黄提醒（纯浏览器本地解析，免费可用）">📖 双语剧本</button>
       <button class="btn btn-sm" id="btnDeliveryShot" title="一键自动截取交付清单：Mountain 第1-20集提示词（20张）+ 剪映时间线第1-20集（20张），自动放入对应文件夹">📸 交付截图</button>
+      <button class="btn btn-sm" id="btnBatchExport" title="在剪映中自动逐集放入封面、屏蔽字幕轨，并按时间线原名导出独立 MP4 到成片文件夹">🎬 批量导出成片</button>
 
       <div class="ai-pill-wrap" title="浏览器本地 AI 引擎状态（模型缓存在本地，无需后台服务器）">
         <span class="ai-status-text" id="aiStatusPill">AI 待命</span>
@@ -714,8 +715,79 @@
     </div>
   </div>
 
+  <!-- One-Click Jianying Batch Export Modal (Cover + Mute Subtitles + Export MP4) -->
+  <div class="modal-backdrop" id="batchExportModal">
+    <div class="modal-card modal-wide">
+      <h3>🎬 剪映批量导出成片（放封面 + 屏蔽字幕 + 独立 MP4）</h3>
+      <div class="delivery-status-bar" id="exportStatusBar">
+        <span id="exportStatusText">正在检测本地助手...</span>
+        <div class="delivery-status-actions">
+          <a class="btn btn-sm btn-primary" id="linkDownloadExportHelper" href="./delivery-helper.zip" download="交付截图助手_Windows免安装版.zip" style="display:none; text-decoration:none;">📦 下载本地助手 (.zip)</a>
+          <button class="btn btn-sm" type="button" id="btnCheckExportHelper">🔄 检测连接</button>
+        </div>
+      </div>
+
+      <div class="delivery-section">
+        <div class="delivery-label">每集封面文件夹（按集号自动配对放入剪映「封面」框）</div>
+        <div class="delivery-row">
+          <input type="text" class="llm-input" id="inpExportCoverDir" placeholder="例如：D:\方治平\剧名\05封面" style="flex:1;" />
+          <button class="btn btn-sm" type="button" id="btnPickExportCoverDir">📂 选择封面目录</button>
+        </div>
+        <div id="exportCoverScanInfo" class="delivery-tip">支持平铺文件（如 第1集.jpg / 01.png）或子文件夹（第1集/cover.jpg）</div>
+      </div>
+
+      <div class="delivery-section">
+        <div class="delivery-label">成片输出文件夹（按剪映时间线原名导出，如 <code>第1集.mp4</code>、<code>第2集.mp4</code>）</div>
+        <div class="delivery-row">
+          <input type="text" class="llm-input" id="inpExportOutDir" placeholder="例如：D:\方治平\剧名\06成片" style="flex:1;" />
+          <button class="btn btn-sm" type="button" id="btnPickExportOutDir">📂 选择成片目录</button>
+          <button class="btn btn-sm" type="button" id="btnOpenExportOutDir">📁 打开目录</button>
+        </div>
+        <div class="delivery-row">
+          <span class="delivery-mini-label">剪映导出至</span>
+          <input type="text" class="llm-input" id="inpExportWatchDir" placeholder="留空默认同成片目录；需与剪映导出弹窗里的「导出至」一致" style="flex:1;" />
+          <button class="btn btn-xs" type="button" id="btnPickExportWatchDir">选择...</button>
+          <button class="btn btn-xs" type="button" id="btnExportSameAsOut">同成片目录</button>
+        </div>
+      </div>
+
+      <div class="delivery-section">
+        <div class="delivery-row">
+          <span class="delivery-mini-label">集数范围</span>
+          <input type="number" class="llm-input" id="inpExportStartEp" value="1" min="1" max="300" style="width:64px;" />
+          <span>~</span>
+          <input type="number" class="llm-input" id="inpExportEndEp" value="20" min="1" max="300" style="width:64px;" />
+          <label class="chk" style="margin-left:8px;"><input type="checkbox" id="chkExportSetCover" checked /> 自动放入封面</label>
+          <label class="chk"><input type="checkbox" id="chkExportMuteSub" checked /> 自动屏蔽字幕轨 (T1)</label>
+          <label class="chk"><input type="checkbox" id="chkExportDoMp4" checked /> 导出独立 MP4</label>
+        </div>
+        <div class="delivery-row">
+          <label class="chk"><input type="checkbox" id="chkExportSkipExisting" checked /> 跳过成片目录已存在文件（断点续导）</label>
+          <label class="chk"><input type="checkbox" id="chkExportUseCtrlM" /> 导出快捷键用 Ctrl+M（默认 Ctrl+E）</label>
+          <span class="delivery-tip" style="margin-left:auto;">运行期间随时按 <b>F9</b> 停止</span>
+        </div>
+      </div>
+
+      <div id="exportProgressWrap" class="delivery-progress-wrap" style="display:none;">
+        <div class="delivery-prog-row">
+          <span id="exportProgLabel">进度：0 / 20 集</span>
+          <div class="delivery-prog-track"><div class="delivery-prog-fill is-jy" id="exportProgFill"></div></div>
+        </div>
+        <pre class="delivery-log-box" id="exportLogBox"></pre>
+      </div>
+
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:12px;">
+        <button class="btn btn-primary btn-sm" type="button" id="btnStartBatchExport">🚀 一键批量导出成片</button>
+        <button class="btn btn-red btn-sm" type="button" id="btnStopBatchExport" style="display:none;">⏹ 停止 (F9)</button>
+        <button class="btn btn-sm" type="button" id="btnCalibrateExport" title="首次使用建议花 10 秒按 F8 记录字幕隐藏眼睛和导出框的 4 个位置，更稳不点偏">🎯 10秒按钮校准</button>
+        <div class="spacer"></div>
+        <button class="btn btn-sm" type="button" id="btnCloseBatchExportModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=37"></script>
+  <script type="module" src="./js/app.js?v=38"></script>
 </body>
 </html>

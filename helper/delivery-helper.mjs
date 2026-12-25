@@ -10,6 +10,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 18765);
 const HOST = "127.0.0.1";
 const JY_SCRIPT = path.join(__dirname, "jianying-capture.ps1");
+const JY_EXPORT_SCRIPT = path.join(__dirname, "jianying-batch-export.ps1");
+const JY_CALIB_PATH = path.join(
+  process.env.LOCALAPPDATA || __dirname,
+  "DramaDeliveryHelper",
+  "jy-export-calib.json"
+);
 
 const jobs = new Map();
 let activeChild = null;
@@ -613,6 +619,238 @@ async function runJianyingCapture(job, cfg) {
   });
 }
 
+function extractEpNumFromName(label) {
+  let s = path.parse(String(label || "")).name.trim();
+  if (!s) return null;
+  s = s
+    .replace(
+      /(?:^|[\s_\-【\[(])(?:20\d{2}|\d{2})[.\-/](?:0?[1-9]|1[0-2])[.\-/](?:0?[1-9]|[12]\d|3[01])(?=$|[\s_\-】\])])/g,
+      " "
+    )
+    .replace(/(?:^|[\s_\-【\[(])20\d{6}(?=$|[\s_\-】\])])/g, " ")
+    .trim();
+  let m = s.match(/第\s*(\d{1,3})\s*[集话回幕]/);
+  if (m) return Number(m[1]);
+  m = s.match(/(?<!\d)0*(\d{1,3})\s*[集话回幕]/);
+  if (m) return Number(m[1]);
+  m = s.match(/(?<![A-Za-z])(?:ep|episode|episodio|cap[ií]tulo|cap)\s*[._\-#]?\s*0*(\d{1,3})(?!\d)/i);
+  if (m) return Number(m[1]);
+  m = s.match(/(?<![A-Za-z0-9])e\s*[._\-#]?\s*0*(\d{1,3})(?![0-9A-Za-z])/i);
+  if (m) return Number(m[1]);
+  m = s.match(/^0*(\d{1,3})(?:$|[\s_\-.\u4e00-\u9fff])/);
+  if (m) {
+    const n = Number(m[1]);
+    if (n >= 1 && n <= 300) return n;
+  }
+  m = s.match(/(?:^|[\s_\-\u4e00-\u9fff])0*(\d{1,3})$/);
+  if (m) {
+    const n = Number(m[1]);
+    if (n >= 1 && n <= 300) return n;
+  }
+  return null;
+}
+
+function scanCoverFolder(coverDir, startEp = 1, endEp = 20) {
+  const dir = String(coverDir || "").trim();
+  if (!dir || !fs.existsSync(dir)) {
+    return { ok: false, error: "封面文件夹不存在" };
+  }
+  const exts = new Set([".jpg", ".jpeg", ".png", ".webp", ".bmp"]);
+  const found = [];
+  const walk = (cur, depth) => {
+    if (depth > 2) return;
+    let items = [];
+    try {
+      items = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of items) {
+      if (ent.name.startsWith("._") || ent.name.startsWith(".")) continue;
+      const full = path.join(cur, ent.name);
+      if (ent.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (ent.isFile() && exts.has(path.extname(ent.name).toLowerCase())) {
+        found.push({ full, name: ent.name, parent: path.basename(cur) });
+      }
+    }
+  };
+  walk(dir, 0);
+
+  const rootBase = path.basename(dir);
+  const byEp = new Map();
+  for (const item of found) {
+    let ep = extractEpNumFromName(item.name);
+    if (ep === null && item.parent && item.parent !== rootBase) {
+      ep = extractEpNumFromName(item.parent);
+    }
+    if (ep !== null && !byEp.has(ep)) {
+      byEp.set(ep, item.name);
+    }
+  }
+
+  const matchedEps = [];
+  const missingEps = [];
+  const samples = [];
+  for (let e = startEp; e <= endEp; e++) {
+    if (byEp.has(e)) {
+      matchedEps.push(e);
+      if (samples.length < 6) samples.push(`第${e}集 → ${byEp.get(e)}`);
+    } else {
+      missingEps.push(e);
+    }
+  }
+
+  return {
+    ok: true,
+    totalImages: found.length,
+    matchedCount: matchedEps.length,
+    totalTarget: endEp - startEp + 1,
+    matchedEps,
+    missingEps,
+    samples
+  };
+}
+
+async function runBatchExportJob(job, cfg) {
+  job.phase = "exporting";
+  job.message = "正在启动剪映批量放封面 + 去字幕导出...";
+  addLog(job, `启动剪映批量导出（第 ${cfg.startEp}-${cfg.endEp} 集） -> ${cfg.outputDir}`);
+
+  return new Promise((resolve) => {
+    const args = [
+      "-NoProfile",
+      "-STA",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      JY_EXPORT_SCRIPT,
+      "-OutputDir",
+      cfg.outputDir,
+      "-WatchDir",
+      cfg.watchDir || cfg.outputDir,
+      "-CoverDir",
+      cfg.coverDir || "",
+      "-StartEp",
+      String(cfg.startEp),
+      "-EndEp",
+      String(cfg.endEp),
+      "-SetCover",
+      cfg.setCover ? "$true" : "$false",
+      "-MuteSubtitles",
+      cfg.muteSubtitles ? "$true" : "$false",
+      "-DoExport",
+      cfg.doExport ? "$true" : "$false",
+      "-SkipExisting",
+      cfg.skipExisting ? "$true" : "$false",
+      "-UseCtrlM",
+      cfg.useCtrlM ? "$true" : "$false",
+      "-CalibPath",
+      JY_CALIB_PATH
+    ];
+    // Pass PowerShell boolean switch values cleanly via hashtable-safe string parsing? Use integer-free bool args via -Command!
+    const psEscape = (s) => String(s || "").replace(/'/g, "''");
+    const cmdLine = `& '${psEscape(JY_EXPORT_SCRIPT)}' -OutputDir '${psEscape(cfg.outputDir)}' -WatchDir '${psEscape(
+      cfg.watchDir || cfg.outputDir
+    )}' -CoverDir '${psEscape(cfg.coverDir || "")}' -StartEp ${cfg.startEp} -EndEp ${cfg.endEp} -SetCover:$${
+      cfg.setCover ? "true" : "false"
+    } -MuteSubtitles:$${cfg.muteSubtitles ? "true" : "false"} -DoExport:$${
+      cfg.doExport ? "true" : "false"
+    } -SkipExisting:$${cfg.skipExisting ? "true" : "false"} -UseCtrlM:$${
+      cfg.useCtrlM ? "true" : "false"
+    } -CalibPath '${psEscape(JY_CALIB_PATH)}'`;
+    void args;
+
+    const child = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", cmdLine],
+      { windowsHide: true }
+    );
+    activeChild = child;
+    let buf = "";
+    let errText = "";
+    let wasCancelled = false;
+
+    const handleLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      if (line.startsWith("STEP:")) {
+        const parts = line.split(":");
+        const ep = parts[1];
+        const stage = parts[2];
+        const detail = parts.slice(3).join(":");
+        job.message = `第 ${pad2(ep)} 集：${detail || stage}`;
+        addLog(job, `第 ${pad2(ep)} 集 ${detail || stage}`);
+      } else if (line.startsWith("SKIP:")) {
+        const parts = line.split(":");
+        const ep = parts[1];
+        job.exportDone++;
+        job.skippedEps.push(Number(ep));
+        addLog(job, `⏭ 跳过第 ${pad2(ep)} 集（${parts.slice(2).join(":") || "已存在"}）`);
+      } else if (line.startsWith("MISS:")) {
+        const parts = line.split(":");
+        const ep = Number(parts[1]);
+        job.exportMissing.push(ep);
+        addLog(job, `⚠️ 未找到第 ${pad2(ep)} 集时间线`);
+      } else if (line.startsWith("PROGRESS:")) {
+        const parts = line.split(":");
+        const ep = parts[1];
+        const fname = parts[2] || `第${ep}集.mp4`;
+        const sizeMb = parts[3] || "";
+        job.exportDone++;
+        job.message = `已完成第 ${pad2(ep)} 集（${job.exportDone}/${job.exportTotal}）`;
+        addLog(job, `✅ 第 ${pad2(ep)} 集完成：${fname}${sizeMb ? ` (${sizeMb} MB)` : ""}`);
+      } else if (line.startsWith("SUMMARY:")) {
+        try {
+          const sum = JSON.parse(line.slice(8));
+          if (Array.isArray(sum.missing)) job.exportMissing = sum.missing;
+          if (Array.isArray(sum.skipped)) job.skippedEps = sum.skipped;
+        } catch {
+          // Ignore
+        }
+      } else if (line.startsWith("CANCELLED:")) {
+        wasCancelled = true;
+        errText = line.slice(10);
+      } else if (line.startsWith("ERR:")) {
+        errText = line.slice(4);
+      }
+    };
+
+    child.stdout.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || "";
+      lines.forEach(handleLine);
+    });
+    child.stderr.on("data", (chunk) => {
+      const s = chunk.toString("utf8").trim();
+      if (s && !errText) errText = s;
+    });
+    child.on("close", (code) => {
+      if (buf) handleLine(buf);
+      if (activeChild === child) activeChild = null;
+      if (job.cancelled || wasCancelled) {
+        job.status = "cancelled";
+        job.phase = "cancelled";
+        job.message = errText || "任务已手动停止";
+        addLog(job, job.message);
+      } else if (code !== 0) {
+        job.status = "error";
+        job.phase = "error";
+        job.message = errText || `剪映批量导出脚本异常退出 (code ${code})`;
+        addLog(job, `❌ 出错：${job.message}`);
+      } else {
+        job.status = "done";
+        job.phase = "done";
+        job.message = `全部完成！已处理 ${job.exportDone}/${job.exportTotal} 集` +
+          (job.exportMissing.length > 0 ? ` · 未找到第 ${job.exportMissing.join("、")} 集` : "");
+        addLog(job, `🎉 ${job.message}`);
+      }
+      resolve();
+    });
+  });
+}
+
 async function runDeliveryJob(job, cfg) {
   try {
     if (cfg.doMountain) {
@@ -661,14 +899,115 @@ const server = http.createServer(async (req, res) => {
       const browserPath = findBrowserExecutable();
       sendJson(res, 200, {
         ok: true,
-        version: "1.0.0",
+        version: "1.1.0",
         port: PORT,
         jianyingRunning: jy.running,
         jianyingTitle: jy.title,
         ocrReady: jy.ocrReady,
         browserPath: Boolean(browserPath),
-        browserName: browserPath ? path.basename(browserPath) : ""
+        browserName: browserPath ? path.basename(browserPath) : "",
+        exportCalibrated: fs.existsSync(JY_CALIB_PATH)
       });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/scan-covers") {
+      const body = await readJsonBody(req);
+      const startEp = Math.max(1, Number(body.startEp) || 1);
+      const endEp = Math.max(startEp, Math.min(300, Number(body.endEp) || 20));
+      sendJson(res, 200, scanCoverFolder(body.coverDir, startEp, endEp));
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/calibrate-export") {
+      const psEscape = (s) => String(s || "").replace(/'/g, "''");
+      const cmdLine = `& '${psEscape(JY_EXPORT_SCRIPT)}' -Calibrate -CalibPath '${psEscape(JY_CALIB_PATH)}'`;
+      const result = await new Promise((resolve) => {
+        execFile(
+          "powershell.exe",
+          ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", cmdLine],
+          { timeout: 180000 },
+          (err, stdout) => {
+            const out = String(stdout || "");
+            if (out.includes("CALIB_OK:")) {
+              resolve({ ok: true, calibrated: true });
+            } else if (out.includes("CANCELLED:")) {
+              resolve({ ok: false, cancelled: true, error: "已取消校准" });
+            } else {
+              const errLine = out.split(/\r?\n/).find((l) => l.startsWith("ERR:"));
+              resolve({
+                ok: false,
+                error: errLine ? errLine.slice(4) : (err?.message || "校准失败，请确认剪映已打开")
+              });
+            }
+          }
+        );
+      });
+      sendJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/start-export-job") {
+      for (const [, existing] of jobs) {
+        if (existing.status === "running") {
+          sendJson(res, 409, { ok: false, error: "当前已有任务正在运行，请先等待完成或点击停止" });
+          return;
+        }
+      }
+      const body = await readJsonBody(req);
+      const outputDir = String(body.outputDir || "").trim();
+      const watchDir = String(body.watchDir || outputDir).trim() || outputDir;
+      const coverDir = String(body.coverDir || "").trim();
+      const setCover = body.setCover !== false;
+      const muteSubtitles = body.muteSubtitles !== false;
+      const doExport = body.doExport !== false;
+      const skipExisting = body.skipExisting !== false;
+      const useCtrlM = Boolean(body.useCtrlM);
+      const startEp = Math.max(1, Number(body.startEp) || 1);
+      const endEp = Math.max(startEp, Math.min(300, Number(body.endEp) || 20));
+
+      if (!setCover && !muteSubtitles && !doExport) {
+        sendJson(res, 400, { ok: false, error: "请至少勾选一项操作（放封面 / 屏蔽字幕 / 导出 MP4）" });
+        return;
+      }
+      if (doExport && !outputDir) {
+        sendJson(res, 400, { ok: false, error: "请先选择或填写成片输出文件夹" });
+        return;
+      }
+      if (setCover && !coverDir) {
+        sendJson(res, 400, { ok: false, error: "已勾选自动放入封面，请先选择封面文件夹" });
+        return;
+      }
+
+      const id = crypto.randomBytes(6).toString("hex");
+      const job = {
+        id,
+        type: "export",
+        status: "running",
+        phase: "starting",
+        message: "正在初始化剪映批量导出任务...",
+        outputDir,
+        exportDone: 0,
+        exportTotal: endEp - startEp + 1,
+        exportMissing: [],
+        skippedEps: [],
+        logs: [],
+        cancelled: false
+      };
+      jobs.set(id, job);
+      runBatchExportJob(job, {
+        outputDir,
+        watchDir,
+        coverDir,
+        startEp,
+        endEp,
+        setCover,
+        muteSubtitles,
+        doExport,
+        skipExisting,
+        useCtrlM
+      });
+      sendJson(res, 200, { ok: true, jobId: id });
       return;
     }
 
