@@ -20,6 +20,11 @@ const JY_CALIB_PATH = path.join(
 const jobs = new Map();
 let activeChild = null;
 let activeBrowserProc = null;
+let activePickerProc = null;
+
+function encodePsCommand(script) {
+  return Buffer.from(String(script || ""), "utf16le").toString("base64");
+}
 
 function pad2(n) {
   return String(n).padStart(2, "0");
@@ -123,31 +128,82 @@ function checkJianyingDry() {
   });
 }
 
-function pickFolderDialog() {
+function pickFolderDialog(title = "请选择文件夹", initialDir = "") {
+  if (activePickerProc) {
+    try {
+      activePickerProc.kill();
+    } catch {
+      // Ignore
+    }
+    activePickerProc = null;
+  }
+
   return new Promise((resolve) => {
+    const safeTitle = String(title || "请选择文件夹").replace(/'/g, "''");
+    const safeDir = String(initialDir || "").replace(/'/g, "''");
     const ps = `
 Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
 $owner = New-Object System.Windows.Forms.Form
+$owner.Text = '${safeTitle}'
 $owner.TopMost = $true
-$owner.ShowInTaskbar = $false
-$owner.Width = 1; $owner.Height = 1
-$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = "请选择交付截图根目录（如：07交付清单截图）"
-$dlg.ShowNewFolderButton = $true
-$res = $dlg.ShowDialog($owner)
-$owner.Dispose()
-if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
-  Write-Output ("PATH:" + $dlg.SelectedPath)
+$owner.ShowInTaskbar = $true
+$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+$owner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedToolWindow
+$owner.Width = 10
+$owner.Height = 10
+$owner.Opacity = 0.01
+$owner.Show()
+$owner.BringToFront()
+$owner.Activate()
+[System.Windows.Forms.Application]::DoEvents()
+
+$selectedPath = ""
+try {
+  $ofd = New-Object System.Windows.Forms.OpenFileDialog
+  $ofd.Title = '${safeTitle}'
+  $ofd.ValidateNames = $false
+  $ofd.CheckFileExists = $false
+  $ofd.CheckPathExists = $true
+  $ofd.FileName = "选择此文件夹"
+  $init = '${safeDir}'
+  if ($init -and (Test-Path -LiteralPath $init)) {
+    $ofd.InitialDirectory = $init
+  }
+  $res = $ofd.ShowDialog($owner)
+  if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $ofd.FileName) {
+    $selectedPath = [System.IO.Path]::GetDirectoryName($ofd.FileName)
+  }
+} catch {
+  $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+  $dlg.Description = '${safeTitle}'
+  $dlg.ShowNewFolderButton = $true
+  $init = '${safeDir}'
+  if ($init -and (Test-Path -LiteralPath $init)) {
+    $dlg.SelectedPath = $init
+  }
+  if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+    $selectedPath = $dlg.SelectedPath
+  }
+} finally {
+  $owner.Close()
+  $owner.Dispose()
+}
+
+if ($selectedPath) {
+  Write-Output ("PATH:" + $selectedPath)
 } else {
   Write-Output "CANCEL"
 }
 `;
-    execFile(
+    const child = execFile(
       "powershell.exe",
-      ["-NoProfile", "-STA", "-Command", ps],
+      ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePsCommand(ps)],
       { timeout: 120000 },
       (err, stdout) => {
+        if (activePickerProc === child) activePickerProc = null;
         if (err) {
           resolve({ ok: false, error: err.message });
           return;
@@ -162,6 +218,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
         }
       }
     );
+    activePickerProc = child;
   });
 }
 
@@ -921,11 +978,11 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && url.pathname === "/api/calibrate-export") {
       const psEscape = (s) => String(s || "").replace(/'/g, "''");
-      const cmdLine = `& '${psEscape(JY_EXPORT_SCRIPT)}' -Calibrate -CalibPath '${psEscape(JY_CALIB_PATH)}'`;
+      const cmdLine = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; & '${psEscape(JY_EXPORT_SCRIPT)}' -Calibrate -CalibPath '${psEscape(JY_CALIB_PATH)}'`;
       const result = await new Promise((resolve) => {
         execFile(
           "powershell.exe",
-          ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", cmdLine],
+          ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePsCommand(cmdLine)],
           { timeout: 180000 },
           (err, stdout) => {
             const out = String(stdout || "");
@@ -1012,7 +1069,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/pick-folder") {
-      const picked = await pickFolderDialog();
+      const body = await readJsonBody(req).catch(() => ({}));
+      const picked = await pickFolderDialog(body?.title || "请选择文件夹", body?.initialDir || "");
       sendJson(res, 200, picked);
       return;
     }

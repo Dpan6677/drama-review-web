@@ -261,7 +261,18 @@ export function createDeliveryShotController({ elements: el, showToast }) {
         el.btnPickDir.disabled = true;
         el.btnPickDir.textContent = "等待选择...";
         try {
-          const res = await fetchHelper("/api/pick-folder", { method: "POST" }, 120000);
+          const res = await fetchHelper(
+            "/api/pick-folder",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                title: "请选择交付截图根目录（如：07交付清单截图）",
+                initialDir: String(el.inpOutDir?.value || "").trim()
+              })
+            },
+            120000
+          );
           if (res.data?.ok && res.data.path) {
             el.inpOutDir.value = res.data.path;
             saveConfig(readForm());

@@ -262,14 +262,25 @@ export function createBatchExportController({ elements: el, showToast }) {
     }
   };
 
-  const bindPickFolder = (btn, inp, onAfterPick) => {
+  const bindPickFolder = (btn, inp, title, onAfterPick) => {
     if (!btn || !inp) return;
     btn.addEventListener("click", async () => {
       const origTxt = btn.textContent;
       btn.disabled = true;
       btn.textContent = "等待选择...";
       try {
-        const res = await fetchHelper("/api/pick-folder", { method: "POST" }, 120000);
+        const res = await fetchHelper(
+          "/api/pick-folder",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              title: title || "请选择文件夹",
+              initialDir: String(inp.value || "").trim()
+            })
+          },
+          120000
+        );
         if (res.data?.ok && res.data.path) {
           inp.value = res.data.path;
           saveConfig(readForm());
@@ -300,14 +311,14 @@ export function createBatchExportController({ elements: el, showToast }) {
     });
     if (el.btnCheck) el.btnCheck.addEventListener("click", checkHealth);
 
-    bindPickFolder(el.btnPickCoverDir, el.inpCoverDir, () => scanCovers());
-    bindPickFolder(el.btnPickOutDir, el.inpOutDir, (p) => {
+    bindPickFolder(el.btnPickCoverDir, el.inpCoverDir, "请选择每集封面文件夹", () => scanCovers());
+    bindPickFolder(el.btnPickOutDir, el.inpOutDir, "请选择成片输出文件夹", (p) => {
       if (el.inpWatchDir && !el.inpWatchDir.value.trim()) {
         el.inpWatchDir.value = p;
         saveConfig(readForm());
       }
     });
-    bindPickFolder(el.btnPickWatchDir, el.inpWatchDir);
+    bindPickFolder(el.btnPickWatchDir, el.inpWatchDir, "请选择剪映导出弹窗里的「导出至」文件夹");
 
     if (el.btnSameAsOut) {
       el.btnSameAsOut.addEventListener("click", () => {
