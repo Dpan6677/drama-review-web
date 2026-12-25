@@ -1,12 +1,12 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=40";
-import { pickNextTranslationTask } from "./translation-queue.js?v=40";
+import { extractAudio16kMono } from "./audio-extractor.js?v=41";
+import { pickNextTranslationTask } from "./translation-queue.js?v=41";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber,
   detectScriptEpisodeByCues
-} from "./script-matcher.js?v=40";
+} from "./script-matcher.js?v=41";
 import {
   translateLines,
   getLastTranslateStats,
@@ -18,10 +18,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=40";
-import { createTetrisModalController } from "./tetris-game.js?v=40";
-import { createDeliveryShotController } from "./delivery-shot.js?v=40";
-import { createBatchExportController } from "./batch-export.js?v=40";
+} from "./translator.js?v=41";
+import { createTetrisModalController } from "./tetris-game.js?v=41";
+import { createDeliveryShotController } from "./delivery-shot.js?v=41";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -31,7 +30,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=40";
+} from "./folder-parser.js?v=41";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -47,7 +46,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=40";
+} from "./jianying-browser-exporter.js?v=41";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -117,7 +116,6 @@ const el = {
   btnLlmSettings: $("btnLlmSettings"),
   btnScriptCompare: $("btnScriptCompare"),
   btnDeliveryShot: $("btnDeliveryShot"),
-  btnBatchExport: $("btnBatchExport"),
   aiStatusPill: $("aiStatusPill"),
   aiProgressBar: $("aiProgressBar"),
   aiProgressFill: $("aiProgressFill"),
@@ -830,7 +828,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=40", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=41", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -5425,42 +5423,6 @@ function bindEvents() {
       logBox: $("deliveryLogBox"),
       btnStart: $("btnStartDeliveryShot"),
       btnStop: $("btnStopDeliveryShot")
-    },
-    showToast
-  });
-
-  createBatchExportController({
-    elements: {
-      btnOpen: el.btnBatchExport,
-      modal: $("batchExportModal"),
-      btnClose: $("btnCloseBatchExportModal"),
-      statusBar: $("exportStatusBar"),
-      statusText: $("exportStatusText"),
-      downloadHelperLink: $("linkDownloadExportHelper"),
-      btnCheck: $("btnCheckExportHelper"),
-      inpCoverDir: $("inpExportCoverDir"),
-      btnPickCoverDir: $("btnPickExportCoverDir"),
-      coverScanInfo: $("exportCoverScanInfo"),
-      inpOutDir: $("inpExportOutDir"),
-      btnPickOutDir: $("btnPickExportOutDir"),
-      btnOpenOutDir: $("btnOpenExportOutDir"),
-      inpWatchDir: $("inpExportWatchDir"),
-      btnPickWatchDir: $("btnPickExportWatchDir"),
-      btnSameAsOut: $("btnExportSameAsOut"),
-      inpStartEp: $("inpExportStartEp"),
-      inpEndEp: $("inpExportEndEp"),
-      chkSetCover: $("chkExportSetCover"),
-      chkMuteSub: $("chkExportMuteSub"),
-      chkDoExport: $("chkExportDoMp4"),
-      chkSkipExisting: $("chkExportSkipExisting"),
-      chkUseCtrlM: $("chkExportUseCtrlM"),
-      progressWrap: $("exportProgressWrap"),
-      progLabel: $("exportProgLabel"),
-      progFill: $("exportProgFill"),
-      logBox: $("exportLogBox"),
-      btnStart: $("btnStartBatchExport"),
-      btnStop: $("btnStopBatchExport"),
-      btnCalibrate: $("btnCalibrateExport")
     },
     showToast
   });
