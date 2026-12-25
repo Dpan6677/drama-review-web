@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=36" />
+  <link rel="stylesheet" href="./styles.css?v=37" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -84,6 +84,7 @@
       <button class="btn btn-sm" id="btnPreloadModel" title="提前将浏览器本地 Whisper 模型缓存到本机">预加载 AI</button>
       <button class="btn btn-sm" id="btnLlmSettings" title="可选配置 AI 大模型上下文短剧精翻（DeepSeek / Gemini / 硅基流动 / 豆包 / OpenAI 等），未配置时默认免费 Google 跨句合译">✨ AI精翻: 关</button>
       <button class="btn btn-sm" id="btnScriptCompare" title="导入双语剧本 (.docx / .pdf / .txt) 自动按集对照：人物按剧本念直接采用原版地道中文，念错或漏句自动标黄提醒（纯浏览器本地解析，免费可用）">📖 双语剧本</button>
+      <button class="btn btn-sm" id="btnDeliveryShot" title="一键自动截取交付清单：Mountain 第1-20集提示词（20张）+ 剪映时间线第1-20集（20张），自动放入对应文件夹">📸 交付截图</button>
 
       <div class="ai-pill-wrap" title="浏览器本地 AI 引擎状态（模型缓存在本地，无需后台服务器）">
         <span class="ai-status-text" id="aiStatusPill">AI 待命</span>
@@ -632,8 +633,89 @@
     </div>
   </div>
 
+  <!-- One-Click Delivery Screenshot Modal (Mountain + Jianying) -->
+  <div class="modal-backdrop" id="deliveryShotModal">
+    <div class="modal-card modal-wide">
+      <h3>📸 一键交付截图（Mountain + 剪映）</h3>
+      <div class="delivery-status-bar" id="deliveryStatusBar">
+        <span id="deliveryStatusText">正在检测本地截图助手...</span>
+        <div class="delivery-status-actions">
+          <a class="btn btn-sm btn-primary" id="linkDownloadDeliveryHelper" href="./delivery-helper.zip" download="交付截图助手_Windows免安装版.zip" style="display:none; text-decoration:none;">📦 下载本地助手 (.zip)</a>
+          <button class="btn btn-sm" type="button" id="btnCheckDeliveryHelper">🔄 检测连接</button>
+        </div>
+      </div>
+
+      <div class="delivery-section">
+        <div class="delivery-label">交付截图总文件夹（例如：<code>07交付清单截图</code>，<code>01原始文件</code>保持不动）</div>
+        <div class="delivery-row">
+          <input type="text" class="llm-input" id="inpDeliveryOutDir" placeholder="例如：D:\方治平\剧名\07交付清单截图" style="flex:1;" />
+          <button class="btn btn-sm" type="button" id="btnPickDeliveryDir">📂 选择文件夹</button>
+          <button class="btn btn-sm" type="button" id="btnOpenDeliveryDir">📁 打开目录</button>
+        </div>
+      </div>
+
+      <div class="delivery-section">
+        <div class="delivery-section-head">
+          <label class="chk" style="font-weight:700;">
+            <input type="checkbox" id="chkDeliveryMountain" checked />
+            🎬 Mountain 提示词截图（图3风格：每集展开完整提示词）
+          </label>
+          <span class="delivery-tip">首次会弹出 Edge 登录一次，后续自动记住</span>
+        </div>
+        <div class="delivery-row">
+          <input type="text" class="llm-input" id="inpDeliveryMountainUrl" placeholder="Mountain 项目网址，如：http://192.168.110.96:16173/projects/xxxx" style="flex:1;" />
+        </div>
+        <div class="delivery-row">
+          <span class="delivery-mini-label">存入子目录</span>
+          <input type="text" class="llm-input" id="inpDeliveryMountainSubdir" value="02视频制作（20张）" style="width:190px;" />
+          <span class="delivery-mini-label">集数</span>
+          <input type="number" class="llm-input" id="inpDeliveryStartEp" value="1" min="1" max="300" style="width:64px;" />
+          <span>~</span>
+          <input type="number" class="llm-input" id="inpDeliveryEndEp" value="20" min="1" max="300" style="width:64px;" />
+          <span class="delivery-mini-label">每集取第</span>
+          <input type="number" class="llm-input" id="inpDeliverySegNum" value="1" min="1" max="50" style="width:54px;" />
+          <span class="delivery-mini-label">段</span>
+        </div>
+      </div>
+
+      <div class="delivery-section">
+        <div class="delivery-section-head">
+          <label class="chk" style="font-weight:700;">
+            <input type="checkbox" id="chkDeliveryJianying" checked />
+            ✂️ 剪映专业版时间线截图（图2风格：自动切换每集时间线）
+          </label>
+          <span class="delivery-tip">请先在剪映中打开该剧草稿编辑页，运行期间勿动鼠标</span>
+        </div>
+        <div class="delivery-row">
+          <span class="delivery-mini-label">存入子目录</span>
+          <input type="text" class="llm-input" id="inpDeliveryJianyingSubdir" value="03剪辑工程（20张）" style="width:190px;" />
+          <button class="btn btn-xs" type="button" id="btnSwapDeliverySubdirs" title="一键互换 Mountain 和剪映的保存子目录名">⇄ 互换目录名</button>
+        </div>
+      </div>
+
+      <div id="deliveryProgressWrap" class="delivery-progress-wrap" style="display:none;">
+        <div class="delivery-prog-row">
+          <span id="deliveryMountainProgLabel">Mountain：0 / 20 张</span>
+          <div class="delivery-prog-track"><div class="delivery-prog-fill" id="deliveryMountainProgFill"></div></div>
+        </div>
+        <div class="delivery-prog-row">
+          <span id="deliveryJianyingProgLabel">剪映：0 / 20 张</span>
+          <div class="delivery-prog-track"><div class="delivery-prog-fill is-jy" id="deliveryJianyingProgFill"></div></div>
+        </div>
+        <pre class="delivery-log-box" id="deliveryLogBox"></pre>
+      </div>
+
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:12px;">
+        <button class="btn btn-primary btn-sm" type="button" id="btnStartDeliveryShot">🚀 一键开始交付截图</button>
+        <button class="btn btn-red btn-sm" type="button" id="btnStopDeliveryShot" style="display:none;">⏹ 停止</button>
+        <div class="spacer"></div>
+        <button class="btn btn-sm" type="button" id="btnCloseDeliveryShotModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=36"></script>
+  <script type="module" src="./js/app.js?v=37"></script>
 </body>
 </html>

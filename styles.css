@@ -1329,3 +1329,48 @@ body.layout-vertical .ep-actions .btn {
   body.layout-vertical .sub-controls { overflow: visible; }
   body.layout-vertical .deck-review-slot { min-height: 360px; max-height: 480px; }
 }
+
+/* One-Click Delivery Screenshot Modal */
+.delivery-status-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 9px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.45;
+  background: var(--panel-soft); border: 1px solid var(--border); color: var(--text);
+}
+.delivery-status-bar.is-online { border-color: var(--green-border, var(--accent-border)); color: var(--green-text); }
+.delivery-status-bar.is-offline,
+.delivery-status-bar.is-warn { border-color: var(--amber, #d97706); color: var(--amber-text); }
+.delivery-status-bar.is-error { border-color: var(--red, #dc2626); color: var(--red-text); }
+.delivery-status-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.delivery-section {
+  margin-top: 10px; padding: 10px 12px; border-radius: 10px;
+  background: var(--panel-soft); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 7px;
+}
+.delivery-section-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.delivery-label { font-size: 12px; font-weight: 700; color: var(--text); }
+.delivery-mini-label { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.delivery-tip { font-size: 11px; color: var(--muted); }
+.delivery-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.delivery-progress-wrap {
+  margin-top: 10px; padding: 10px 12px; border-radius: 10px;
+  background: var(--panel-soft); border: 1px solid var(--border);
+}
+.delivery-prog-row {
+  display: flex; align-items: center; gap: 10px; font-size: 12px; margin-bottom: 6px;
+}
+.delivery-prog-row > span { width: 155px; flex-shrink: 0; font-weight: 600; }
+.delivery-prog-track {
+  flex: 1; height: 8px; border-radius: 999px; background: var(--input-bg); overflow: hidden;
+  border: 1px solid var(--border);
+}
+.delivery-prog-fill {
+  height: 100%; width: 0%; background: var(--accent); transition: width 0.25s ease;
+}
+.delivery-prog-fill.is-jy { background: var(--green, #16a34a); }
+.delivery-log-box {
+  margin: 8px 0 0; padding: 8px 10px; max-height: 140px; overflow-y: auto;
+  border-radius: 8px; background: var(--input-bg); border: 1px solid var(--border);
+  font-size: 11.5px; line-height: 1.45; color: var(--muted); white-space: pre-wrap; font-family: inherit;
+}

@@ -1,12 +1,12 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=36";
-import { pickNextTranslationTask } from "./translation-queue.js?v=36";
+import { extractAudio16kMono } from "./audio-extractor.js?v=37";
+import { pickNextTranslationTask } from "./translation-queue.js?v=37";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber,
   detectScriptEpisodeByCues
-} from "./script-matcher.js?v=36";
+} from "./script-matcher.js?v=37";
 import {
   translateLines,
   getLastTranslateStats,
@@ -18,8 +18,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=36";
-import { createTetrisModalController } from "./tetris-game.js?v=36";
+} from "./translator.js?v=37";
+import { createTetrisModalController } from "./tetris-game.js?v=37";
+import { createDeliveryShotController } from "./delivery-shot.js?v=37";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -29,7 +30,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=36";
+} from "./folder-parser.js?v=37";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -45,7 +46,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=36";
+} from "./jianying-browser-exporter.js?v=37";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -114,6 +115,7 @@ const el = {
   btnPreloadModel: $("btnPreloadModel"),
   btnLlmSettings: $("btnLlmSettings"),
   btnScriptCompare: $("btnScriptCompare"),
+  btnDeliveryShot: $("btnDeliveryShot"),
   aiStatusPill: $("aiStatusPill"),
   aiProgressBar: $("aiProgressBar"),
   aiProgressFill: $("aiProgressFill"),
@@ -826,7 +828,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=36", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=37", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -5391,6 +5393,39 @@ function bindEvents() {
       }
     }
   );
+
+  createDeliveryShotController({
+    elements: {
+      btnOpen: el.btnDeliveryShot,
+      modal: $("deliveryShotModal"),
+      btnClose: $("btnCloseDeliveryShotModal"),
+      statusBar: $("deliveryStatusBar"),
+      statusText: $("deliveryStatusText"),
+      downloadHelperLink: $("linkDownloadDeliveryHelper"),
+      btnCheck: $("btnCheckDeliveryHelper"),
+      inpOutDir: $("inpDeliveryOutDir"),
+      btnPickDir: $("btnPickDeliveryDir"),
+      btnOpenDir: $("btnOpenDeliveryDir"),
+      chkMountain: $("chkDeliveryMountain"),
+      inpMountainUrl: $("inpDeliveryMountainUrl"),
+      inpMountainSubdir: $("inpDeliveryMountainSubdir"),
+      inpStartEp: $("inpDeliveryStartEp"),
+      inpEndEp: $("inpDeliveryEndEp"),
+      inpSegmentNum: $("inpDeliverySegNum"),
+      chkJianying: $("chkDeliveryJianying"),
+      inpJianyingSubdir: $("inpDeliveryJianyingSubdir"),
+      btnSwapSubdirs: $("btnSwapDeliverySubdirs"),
+      progressWrap: $("deliveryProgressWrap"),
+      mountainProgLabel: $("deliveryMountainProgLabel"),
+      mountainProgFill: $("deliveryMountainProgFill"),
+      jianyingProgLabel: $("deliveryJianyingProgLabel"),
+      jianyingProgFill: $("deliveryJianyingProgFill"),
+      logBox: $("deliveryLogBox"),
+      btnStart: $("btnStartDeliveryShot"),
+      btnStop: $("btnStopDeliveryShot")
+    },
+    showToast
+  });
 
   window.addEventListener("keydown", (e) => {
     if (el.tetrisModal && el.tetrisModal.classList.contains("show")) return;
