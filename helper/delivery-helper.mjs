@@ -348,34 +348,95 @@ async function runMountainCapture(job, cfg) {
         const done = t.includes('已完成');
         return { idx, ep, seg, done };
       });
-      const moreBtns = Array.from(document.querySelectorAll('main button')).filter(b =>
-        /加载更早记录|加载更多/.test(b.innerText || '') && !b.disabled
-      );
-      return { total: arts.length, items, hasMore: moreBtns.length > 0 };
+      const btns = Array.from(document.querySelectorAll('main button'));
+      const moreRe = /加载更早|加载更多|加载中|正在加载/;
+      const clickRe = /加载更早|加载更多/;
+      const hasAnyMoreBtn = btns.some(b => moreRe.test(b.innerText || ''));
+      const canClickMore = btns.some(b => clickRe.test(b.innerText || '') && !b.disabled);
+      return { total: arts.length, items, hasAnyMoreBtn, canClickMore };
     })()`;
 
-    let scan = await cdp.eval(scanExpr);
-    for (let clicks = 0; clicks < 35; clicks++) {
-      if (job.cancelled) throw new Error("已取消任务");
-      const foundSeg1 = new Set(
-        (scan.items || []).filter((it) => it.ep && it.seg === cfg.segmentNum).map((it) => it.ep)
+    const countFoundTarget = (sc) => {
+      const foundSet = new Set(
+        (sc?.items || []).filter((it) => it.ep && it.seg === cfg.segmentNum).map((it) => it.ep)
       );
-      let missingCount = 0;
+      let foundCount = 0;
       for (let e = cfg.startEp; e <= cfg.endEp; e++) {
-        if (!foundSeg1.has(e)) missingCount++;
+        if (foundSet.has(e)) foundCount++;
       }
-      if (missingCount === 0 || !scan.hasMore) break;
+      return foundCount;
+    };
+
+    const totalTarget = cfg.endEp - cfg.startEp + 1;
+    let scan = await cdp.eval(scanExpr);
+    let absentChecks = 0;
+    for (let clicks = 0; clicks < 80; clicks++) {
+      if (job.cancelled) throw new Error("已取消任务");
+      const foundCount = countFoundTarget(scan);
+      job.message = `正在加载更早记录（已载入 ${scan.total || 0} 条，已找到 ${foundCount}/${totalTarget} 集）...`;
+      if (foundCount >= totalTarget) break;
+
+      if (!scan.canClickMore) {
+        if (scan.hasAnyMoreBtn) {
+          // Button is temporarily disabled / showing "加载中...", poll until re-enabled or truly gone
+          let goneStreak = 0;
+          for (let w = 0; w < 34; w++) {
+            await sleep(300);
+            scan = await cdp.eval(scanExpr);
+            if (scan.canClickMore) break;
+            if (!scan.hasAnyMoreBtn) {
+              goneStreak++;
+              if (goneStreak >= 2) break;
+            } else {
+              goneStreak = 0;
+            }
+          }
+          if (countFoundTarget(scan) >= totalTarget) break;
+          if (!scan.canClickMore && !scan.hasAnyMoreBtn) {
+            absentChecks++;
+            if (absentChecks >= 2) break;
+            await sleep(500);
+            scan = await cdp.eval(scanExpr);
+            continue;
+          }
+          if (!scan.canClickMore) continue;
+        } else {
+          absentChecks++;
+          if (absentChecks >= 2) break;
+          await sleep(500);
+          scan = await cdp.eval(scanExpr);
+          continue;
+        }
+      }
+
+      absentChecks = 0;
       const beforeTotal = scan.total || 0;
-      await cdp.eval(`(() => {
+      const clicked = await cdp.eval(`(() => {
         const b = Array.from(document.querySelectorAll('main button')).find(x =>
-          /加载更早记录|加载更多/.test(x.innerText || '') && !x.disabled
+          /加载更早|加载更多/.test(x.innerText || '') && !x.disabled
         );
-        if (b) b.click();
+        if (!b) return false;
+        b.scrollIntoView({ block: 'center' });
+        b.click();
+        return true;
       })()`);
-      for (let w = 0; w < 20; w++) {
-        await sleep(250);
+      if (!clicked) {
+        await sleep(300);
         scan = await cdp.eval(scanExpr);
-        if ((scan.total || 0) > beforeTotal || !scan.hasMore) break;
+        continue;
+      }
+
+      let goneAfterClick = 0;
+      for (let w = 0; w < 40; w++) {
+        await sleep(300);
+        scan = await cdp.eval(scanExpr);
+        if ((scan.total || 0) > beforeTotal) break;
+        if (!scan.hasAnyMoreBtn && w >= 3) {
+          goneAfterClick++;
+          if (goneAfterClick >= 2) break;
+        } else {
+          goneAfterClick = 0;
+        }
       }
     }
 
@@ -391,6 +452,7 @@ async function runMountainCapture(job, cfg) {
         cands[0];
       chosen.set(e, pick.idx);
     }
+    addLog(job, `共扫描 ${scan.total || 0} 条记录，匹配到 ${chosen.size}/${totalTarget} 集`);
 
     job.phase = "mountain_capturing";
     const missing = [];
