@@ -1,5 +1,16 @@
 const DELIVERY_CONFIG_KEY = "drama_cloud_delivery_shot_v1";
 const HELPER_BASE = "http://127.0.0.1:18765";
+const MIN_HELPER_VERSION = "1.2.0";
+
+function isHelperOutdated(ver) {
+  const a = String(ver || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
+  const b = MIN_HELPER_VERSION.split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] || 0) < (b[i] || 0)) return true;
+    if ((a[i] || 0) > (b[i] || 0)) return false;
+  }
+  return false;
+}
 
 export const DEFAULT_DELIVERY_CONFIG = {
   outputDir: "",
@@ -166,11 +177,21 @@ export function createDeliveryShotController({ elements: el, showToast }) {
     try {
       const res = await fetchHelper("/health", {}, 2200);
       if (res.ok && res.data?.ok) {
+        const ver = String(res.data.version || "1.0.0");
+        if (isHelperOutdated(ver)) {
+          helperOnline = false;
+          setStatusBanner(
+            "offline",
+            `⚠️ 当前运行的是旧版助手 (v${ver})，请关闭旧黑框、重新下载覆盖并重启「启动交付截图助手.bat」（需 v${MIN_HELPER_VERSION}+）`
+          );
+          setRunningUi(false);
+          return false;
+        }
         helperOnline = true;
         const jyTxt = res.data.jianyingRunning ? "剪映：已打开" : "剪映：未打开";
         const brTxt = res.data.browserPath ? `${res.data.browserName || "浏览器"} 就绪` : "未找到 Edge/Chrome";
         const ocrTxt = res.data.ocrReady ? "OCR 就绪" : "OCR 不可用";
-        setStatusBanner("online", `✅ 本地助手已连接 · ${jyTxt} · ${brTxt} · ${ocrTxt}`);
+        setStatusBanner("online", `✅ 本地助手已连接 (v${ver}) · ${jyTxt} · ${brTxt} · ${ocrTxt}`);
         setRunningUi(Boolean(activeJobId));
         return true;
       }

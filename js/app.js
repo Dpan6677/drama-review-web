@@ -1,12 +1,12 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=39";
-import { pickNextTranslationTask } from "./translation-queue.js?v=39";
+import { extractAudio16kMono } from "./audio-extractor.js?v=40";
+import { pickNextTranslationTask } from "./translation-queue.js?v=40";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber,
   detectScriptEpisodeByCues
-} from "./script-matcher.js?v=39";
+} from "./script-matcher.js?v=40";
 import {
   translateLines,
   getLastTranslateStats,
@@ -18,10 +18,10 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=39";
-import { createTetrisModalController } from "./tetris-game.js?v=39";
-import { createDeliveryShotController } from "./delivery-shot.js?v=39";
-import { createBatchExportController } from "./batch-export.js?v=39";
+} from "./translator.js?v=40";
+import { createTetrisModalController } from "./tetris-game.js?v=40";
+import { createDeliveryShotController } from "./delivery-shot.js?v=40";
+import { createBatchExportController } from "./batch-export.js?v=40";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -31,7 +31,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=39";
+} from "./folder-parser.js?v=40";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -47,7 +47,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=39";
+} from "./jianying-browser-exporter.js?v=40";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -830,7 +830,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=39", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=40", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;

@@ -956,7 +956,7 @@ const server = http.createServer(async (req, res) => {
       const browserPath = findBrowserExecutable();
       sendJson(res, 200, {
         ok: true,
-        version: "1.1.0",
+        version: "1.2.0",
         port: PORT,
         jianyingRunning: jy.running,
         jianyingTitle: jy.title,
