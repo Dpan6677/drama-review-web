@@ -1,5 +1,6 @@
 preview-server.js
 *.zip
+!delivery-helper.zip
 README_*.md
 .DS_Store
 Thumbs.db
