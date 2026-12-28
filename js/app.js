@@ -1,5 +1,5 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=43";
-import { pickNextTranslationTask } from "./translation-queue.js?v=43";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=44";
+import { pickNextTranslationTask } from "./translation-queue.js?v=44";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -7,7 +7,7 @@ import {
   extractEpisodeNumber,
   detectScriptEpisodeByCues,
   createDramaScriptStore
-} from "./script-matcher.js?v=43";
+} from "./script-matcher.js?v=44";
 import {
   translateLines,
   getLastTranslateStats,
@@ -19,9 +19,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=43";
-import { createTetrisModalController } from "./tetris-game.js?v=43";
-import { createDeliveryShotController } from "./delivery-shot.js?v=43";
+} from "./translator.js?v=44";
+import { createTetrisModalController } from "./tetris-game.js?v=44";
+import { createDeliveryShotController } from "./delivery-shot.js?v=44";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
@@ -29,8 +29,8 @@ import {
   captureVideoFrameDataUrl,
   openIllustratedPdfExport,
   createAnnotatorController
-} from "./review-snapshot.js?v=43";
-import { runDramaHealthScan } from "./drama-health-check.js?v=43";
+} from "./review-snapshot.js?v=44";
+import { runDramaHealthScan } from "./drama-health-check.js?v=44";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -40,7 +40,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=43";
+} from "./folder-parser.js?v=44";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -56,7 +56,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=43";
+} from "./jianying-browser-exporter.js?v=44";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -897,7 +897,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=43", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=44", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1207,7 +1207,9 @@ async function processClip(
       }
     }
 
-    let scriptPairs = getScriptPairsForEpisode(ep);
+    const mixedEpFolder = isMixedMultiEpisodeFolder(ep);
+    let matchedEpObj = getScriptEpisodeObj(ep, clip);
+    let scriptPairs = matchedEpObj && Array.isArray(matchedEpObj.pairs) ? matchedEpObj.pairs : [];
     if (
       scriptPairs.length === 0 &&
       origLines.length > 0 &&
@@ -1216,19 +1218,26 @@ async function processClip(
     ) {
       const detected = detectScriptEpisodeByCues(origLines, state.bilingualScript.episodes);
       if (detected) {
-        setScriptEpOverride(ep, detected.epKey);
+        matchedEpObj = detected.epObj;
         scriptPairs = detected.epObj.pairs || [];
+        if (!mixedEpFolder) {
+          setScriptEpOverride(ep, detected.epKey);
+          showToast(`📖 已根据台词自动将「${ep.name}」匹配到剧本「${detected.epObj.title}」`, 3600);
+        }
         if (el.scriptModal?.classList.contains("show")) {
           renderScriptModal();
         }
-        showToast(`📖 已根据台词自动将「${ep.name}」匹配到剧本「${detected.epObj.title}」`, 3600);
       }
     }
+    const currentScriptEpKey = matchedEpObj ? String(matchedEpObj.epNum) : "";
+    clip._scriptEpKey = currentScriptEpKey;
     const scriptUsedIds = new Set();
     let scriptStartHintIdx = -1;
     if (clipIdx > 0 && scriptPairs.length > 0) {
       for (let prevIdx = 0; prevIdx < clipIdx; prevIdx++) {
-        const prevCues = ep.clips[prevIdx]?.cues;
+        const prevClip = ep.clips[prevIdx];
+        if (mixedEpFolder && prevClip?._scriptEpKey !== currentScriptEpKey) continue;
+        const prevCues = prevClip?.cues;
         if (!Array.isArray(prevCues)) continue;
         for (const pc of prevCues) {
           const sm = pc?.scriptMatch;
@@ -1736,9 +1745,31 @@ function findAutoMatchedScriptEpKey(ep, sc = state.bilingualScript) {
   return null;
 }
 
-function getScriptEpisodeObj(ep) {
+function isMixedMultiEpisodeFolder(ep) {
+  if (!ep || !Array.isArray(ep.clips) || ep.clips.length < 2) return false;
+  const nums = new Set();
+  for (const c of ep.clips) {
+    const n = extractEpisodeNumber(c?.name);
+    if (n !== null) {
+      nums.add(n);
+      if (nums.size >= 2) return true;
+    }
+  }
+  return false;
+}
+
+function getScriptEpisodeObj(ep, clip = null) {
   const sc = state.bilingualScript;
   if (!sc || !sc.episodes) return null;
+  if (ep && clip && isMixedMultiEpisodeFolder(ep)) {
+    const clipEpNum = extractEpisodeNumber(clip.name);
+    if (clipEpNum !== null && sc.episodes[String(clipEpNum)]) {
+      return sc.episodes[String(clipEpNum)];
+    }
+    if (clip._scriptEpKey && sc.episodes[String(clip._scriptEpKey)]) {
+      return sc.episodes[String(clip._scriptEpKey)];
+    }
+  }
   if (ep) {
     const overrideKey = state.scriptEpOverrides?.[getEpOverrideKey(ep)];
     if (overrideKey && sc.episodes[String(overrideKey)]) {
@@ -1749,8 +1780,8 @@ function getScriptEpisodeObj(ep) {
   return autoKey ? sc.episodes[autoKey] : null;
 }
 
-function getScriptPairsForEpisode(ep) {
-  const epObj = getScriptEpisodeObj(ep);
+function getScriptPairsForEpisode(ep, clip = null) {
+  const epObj = getScriptEpisodeObj(ep, clip);
   return epObj && Array.isArray(epObj.pairs) ? epObj.pairs : [];
 }
 
@@ -1858,7 +1889,9 @@ function renderScriptModal() {
   }
 
   el.btnClearScript.style.display = "inline-flex";
-  const epScript = getScriptEpisodeObj(ep);
+  const activeClip = getActiveClip();
+  const mixedMode = isMixedMultiEpisodeFolder(ep);
+  const epScript = getScriptEpisodeObj(ep, activeClip);
   el.btnApplyScriptToEp.style.display = ep && epScript ? "inline-flex" : "none";
 
   if (!ep) {
@@ -1902,7 +1935,15 @@ function renderScriptModal() {
 
   const matchedPairIds = new Set();
   const matchedTurnIds = new Set();
-  for (const clip of ep.clips || []) {
+  const targetEpKey = String(epScript.epNum);
+  const relevantClips = mixedMode
+    ? (ep.clips || []).filter((c) => {
+        if (c?._scriptEpKey) return String(c._scriptEpKey) === targetEpKey;
+        const n = extractEpisodeNumber(c?.name);
+        return n !== null && String(n) === targetEpKey;
+      })
+    : ep.clips || [];
+  for (const clip of relevantClips) {
     for (const cue of clip.cues || []) {
       const sm = cue.scriptMatch;
       if (sm && (sm.status === "matched" || sm.status === "partial")) {
@@ -1919,14 +1960,17 @@ function renderScriptModal() {
     if (matchedPairIds.has(p.id)) hitCount++;
   }
   const missCount = Math.max(0, pairs.length - hitCount);
-  const epDoneClips = (ep.clips || []).filter((c) => c.status === "done").length;
+  const epDoneClips = relevantClips.filter((c) => c.status === "done").length;
 
   const fmtTag = sc.formatLabel ? ` · 格式：<b>${escapeHtml(sc.formatLabel)}</b>` : "";
-  el.scriptModalSummary.innerHTML = `已载入 <b>《${escapeHtml(sc.title)}》</b>（${sc.totalEpisodes} 集${fmtTag}）· 当前对照：<b>${escapeHtml(
-    epScript.title
-  )}</b>（本集已识别 ${epDoneClips}/${ep.clips.length} 段 · 已念到 <b style="color:var(--green-text);">${hitCount}/${pairs.length}</b> 句${
+  const mixedTip = mixedMode
+    ? `<br /><span style="color:var(--amber-text);">💡 检测到当前文件夹内包含多集视频，已自动改为<b>逐段按集号各自匹配剧本</b>；重新拖入/导入该文件夹即可自动拆成独立分集！</span>`
+    : "";
+  el.scriptModalSummary.innerHTML = `已载入 <b>《${escapeHtml(sc.title)}》</b>（${sc.totalEpisodes} 集${fmtTag}）· 当前分集「${escapeHtml(
+    ep.name
+  )}」对应剧本：<b>${escapeHtml(epScript.title)}</b>（已识别 ${epDoneClips}/${relevantClips.length} 段 · 已念到 <b style="color:var(--green-text);">${hitCount}/${pairs.length}</b> 句${
     epDoneClips > 0 && missCount > 0 ? ` · <b style="color:var(--amber-text);">待核查/未念到 ${missCount} 句</b>` : ""
-  }）`;
+  }）${mixedTip}`;
 
   el.scriptModalList.innerHTML = "";
   pairs.forEach((p, idx) => {

@@ -1,3 +1,5 @@
+import { extractEpisodeNumber } from "./script-matcher.js?v=44";
+
 const VIDEO_EXTS = new Set(["mp4", "mov", "mkv", "webm", "m4v", "avi", "flv", "wmv"]);
 const SUB_EXTS = new Set(["srt", "vtt"]);
 const SCRIPT_EXTS = new Set(["docx", "pdf", "txt", "md", "tsv", "csv"]);
@@ -113,6 +115,92 @@ function isPathIgnored(relParts) {
   return false;
 }
 
+function isExplicitEpisodeFolder(folderName) {
+  const s = String(folderName || "").trim();
+  if (!s) return false;
+  return (
+    /第\s*\d{1,3}\s*[集话回幕期]/.test(s) ||
+    /第\s*[零〇一二两三四五六七八九十百]{1,6}\s*[集话回幕期]/.test(s) ||
+    /(?<!\d)0*\d{1,3}\s*[集话回幕]/.test(s) ||
+    /(?<![A-Za-z])s\d{1,2}\s*e\s*0*\d{1,3}(?!\d)/i.test(s) ||
+    /(?<![A-Za-z])(?:ep|episode|episodio|cap[ií]tulo|cap)\s*[._\-#]?\s*0*\d{1,3}(?!\d)/i.test(s) ||
+    /(?<![A-Za-z0-9])e\s*[._\-#]?\s*0*\d{1,3}(?![0-9A-Za-z])/i.test(s) ||
+    /第\s*0*\d{1,3}(?!\d|[段场幕秒分天次遍版])/.test(s) ||
+    /^\s*0*\d{1,3}\s*$/.test(s)
+  );
+}
+
+function extractExplicitEpisodeFromFile(fileName) {
+  let s = String(fileName || "").trim();
+  if (!s) return null;
+  s = s.replace(/\.(mp4|mov|mkv|webm|m4v|avi|flv|wmv|srt|vtt)$/i, "").trim();
+  const noDates = s
+    .replace(
+      /(?:^|[\s_\-【\[(])(?:20\d{2}|\d{2})[.\-/](?:0?[1-9]|1[0-2])[.\-/](?:0?[1-9]|[12]\d|3[01])(?=$|[\s_\-】\])])/g,
+      " "
+    )
+    .replace(/(?:^|[\s_\-【\[(])20\d{6}(?=$|[\s_\-】\])])/g, " ")
+    .trim();
+  if (!noDates) return null;
+  if (
+    /第\s*\d{1,3}\s*[集话回幕期]/.test(noDates) ||
+    /第\s*[零〇一二两三四五六七八九十百]{1,6}\s*[集话回幕期]/.test(noDates) ||
+    /(?<!\d)0*\d{1,3}\s*[集话回幕]/.test(noDates) ||
+    /(?<![A-Za-z])s\d{1,2}\s*e\s*0*\d{1,3}(?!\d)/i.test(noDates) ||
+    /(?<![A-Za-z])(?:ep|episode|episodio|cap[ií]tulo|cap)\s*[._\-#]?\s*0*\d{1,3}(?!\d)/i.test(noDates) ||
+    /(?<![A-Za-z0-9])e\s*[._\-#]?\s*0*\d{1,3}(?![0-9A-Za-z])/i.test(noDates) ||
+    /第\s*0*\d{1,3}(?!\d|[段场幕秒分天次遍版])/.test(noDates)
+  ) {
+    return extractEpisodeNumber(fileName);
+  }
+  return null;
+}
+
+function splitFlatMultiEpisodeBucket(ep) {
+  if (!ep || !Array.isArray(ep.clips) || ep.clips.length < 2) return [ep];
+  if (isExplicitEpisodeFolder(ep.name)) return [ep];
+
+  const explicitNums = ep.clips.map((c) => extractExplicitEpisodeFromFile(c.name));
+  const explicitSet = new Set(explicitNums.filter((n) => n !== null));
+
+  let chosenNums = null;
+  if (explicitSet.size >= 2) {
+    chosenNums = explicitNums;
+  } else {
+    const bareNums = ep.clips.map((c) => extractEpisodeNumber(c.name));
+    const bareSet = new Set(bareNums.filter((n) => n !== null));
+    const isFinishedDir = /成片|正片|全集|导出|成剧|finals?|episodes?/i.test(ep.name || "");
+    if (bareSet.size >= 5 || (bareSet.size >= 2 && isFinishedDir)) {
+      chosenNums = bareNums;
+    }
+  }
+
+  if (!chosenNums) return [ep];
+
+  const groups = new Map();
+  const leftovers = [];
+  for (let i = 0; i < ep.clips.length; i++) {
+    const clip = ep.clips[i];
+    const epNum = chosenNums[i];
+    if (epNum === null) {
+      leftovers.push(clip);
+      continue;
+    }
+    const targetName = `第${epNum}集`;
+    if (!groups.has(targetName)) {
+      groups.set(targetName, { id: targetName, name: targetName, clips: [] });
+    }
+    clip.epName = targetName;
+    groups.get(targetName).clips.push(clip);
+  }
+
+  const out = Array.from(groups.values());
+  if (leftovers.length > 0) {
+    out.push({ id: ep.id, name: ep.name, clips: leftovers });
+  }
+  return out;
+}
+
 /**
  * Build episode -> flat naturally sorted clips[] tree from `{ file, relPath }` entries
  * so users can drag-reorder, delete unwanted takes, undo, and append clips in `#clipStrip`.
@@ -175,14 +263,30 @@ export function buildEpisodeTree(entries) {
   }
 
   const episodes = [];
-  for (const ep of epMap.values()) {
-    if (ep.clips.length === 0) continue;
-    ep.clips.sort((a, b) => naturalCompare(a.name, b.name));
-    episodes.push(ep);
+  for (const rawEp of epMap.values()) {
+    if (rawEp.clips.length === 0) continue;
+    rawEp.clips.sort((a, b) => naturalCompare(a.name, b.name));
+    const splitList = splitFlatMultiEpisodeBucket(rawEp);
+    for (const ep of splitList) {
+      ep.clips.sort((a, b) => naturalCompare(a.name, b.name));
+      episodes.push(ep);
+    }
   }
 
-  episodes.sort((a, b) => naturalCompare(a.name, b.name));
-  return episodes;
+  // Merge duplicate episode names if two buckets split into the same 第N集
+  const merged = new Map();
+  for (const ep of episodes) {
+    if (!merged.has(ep.name)) {
+      merged.set(ep.name, ep);
+    } else {
+      const target = merged.get(ep.name);
+      target.clips.push(...ep.clips);
+      target.clips.sort((a, b) => naturalCompare(a.name, b.name));
+    }
+  }
+  const finalList = Array.from(merged.values());
+  finalList.sort((a, b) => naturalCompare(a.name, b.name));
+  return finalList;
 }
 
 /**

@@ -90,7 +90,17 @@ export function extractEpisodeNumber(label) {
     if (n >= 1 && n <= 300) return n;
   }
 
-  // 8. Strip trailing segment/duration/hash suffixes before bare number matching
+  // 8. Guard numbered production-stage folder names (e.g. "06成片", "03剪辑工程", "10封面")
+  // so they never falsely match as episode numbers.
+  if (
+    /^\d{1,2}\s*[_\-.]?\s*(?:成片|正片|素材|视频|视频制作|剪辑|剪辑工程|封面|剧本|交付|交付清单|原始文件|分镜|提示词|定妆|角色|场景|道具|音频|配音|字幕|音效|其他|导出|备份|成剧|全集)(?:[\s_\-（(]|$)/i.test(
+      noDates
+    )
+  ) {
+    return null;
+  }
+
+  // 9. Strip trailing segment/duration/hash suffixes before bare number matching
   let stemForBare = noDates;
   let prevStem = "";
   while (stemForBare !== prevStem) {
