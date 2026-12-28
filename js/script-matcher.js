@@ -621,6 +621,7 @@ export async function extractTextFromPdfArrayBuffer(arrayBuffer, onProgress = nu
 const FORMAT_LABELS = {
   inline_brace: "同行花括号双语（{外语}（中文））",
   inline_paren: "同行括号双语（外语/中文 + 括号对照）",
+  inline_bracket: "同行方括号双语（中文/外语 + [...] 对照）",
   table_delimited: "表格分栏双语（Word 表格 / Markdown / Tab）",
   three_line_label: "三行标签块（角色 / 原文 / 中译）",
   two_line_label: "双行语种标签（角色中文 + 西语/英语）",
@@ -808,6 +809,19 @@ function parseSameLineBilingualDialogue(line) {
     }
   }
 
+  // Case D3: "中文台词。[Foreign dialogue]" / "中文。【Foreign】" / "中文。{Foreign}" or reversed
+  const tailBracketMatch = body.match(/^(.+?)\s*[\[【\{]([^\[\]【】\{\}]+)[\]】\}]\s*$/);
+  if (tailBracketMatch) {
+    const left = stripLeadingStageDir(tailBracketMatch[1].trim());
+    const right = stripLeadingStageDir(tailBracketMatch[2].trim());
+    if (isChineseDominant(left) && isForeignDominant(right)) {
+      return { speaker, zh: left, orig: right, format: "inline_bracket" };
+    }
+    if (isForeignDominant(left) && isChineseDominant(right)) {
+      return { speaker, orig: left, zh: right, format: "inline_bracket" };
+    }
+  }
+
   return null;
 }
 
@@ -898,14 +912,20 @@ function hasUnbalancedOpenDelim(line) {
   const s = String(line || "");
   let parenDepth = 0;
   let braceDepth = 0;
+  let bracketDepth = 0;
+  let cjkBracketDepth = 0;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
     if (ch === "(" || ch === "（") parenDepth++;
     else if (ch === ")" || ch === "）") parenDepth = Math.max(0, parenDepth - 1);
     else if (ch === "{") braceDepth++;
     else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === "[") bracketDepth++;
+    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === "【") cjkBracketDepth++;
+    else if (ch === "】") cjkBracketDepth = Math.max(0, cjkBracketDepth - 1);
   }
-  return parenDepth > 0 || braceDepth > 0;
+  return parenDepth > 0 || braceDepth > 0 || bracketDepth > 0 || cjkBracketDepth > 0;
 }
 
 function smartJoinWrappedLine(prev, next) {
@@ -954,7 +974,8 @@ function isIgnorableMetaLine(line) {
   if (/^[△▲▶]/.test(s)) return true;
   if (/^[-=—_]{3,}$/.test(s)) return true; // horizontal rule
   if (/^\|?[\s:-]+\|[\s|:-]*$/.test(s)) return true; // markdown table separator
-  if (/^\d{1,3}-\d{1,3}[A-Za-z]?\s+/.test(s)) return true; // Scene header e.g. "1-1 夜 内 ...", "24-2A 夜 内 ..."
+  const noMdHeading = s.replace(/^#{1,4}\s+/, "").trim();
+  if (/^\d{1,3}-\d{1,3}[A-Za-z]?\s+/.test(noMdHeading)) return true; // Scene header e.g. "### 1-1 夜 内 ...", "24-2A 夜 内 ..."
   if (/^[（(\[【](?:全剧终|本集完|完|闪回开始|闪回结束|字幕结束|转场)[）)\]】]$/.test(s)) return true;
   if (
     /^(出场人物|人物|角色|场次|场景|时间|地点|本集|字幕|画外字幕|说明|备注|注|图例|类型|体量|语言|版本|一句话故事|故事梗概|核心梗概|核心设定|核心亮点|世界观|人物小传|人物目标|核心阻碍|短剧类型|目标受众|题材类型|风格元素|姓名|年龄|定位|性别|性格|样子|身份|想要|怕的|怕的、瞒着的|受压时|说话|和谁|这一路|Personajes|Escena|Lugar|Subt[ií]tulos?|Texto en pantalla|Nota|Note|Leyenda|Género|Formato|Idioma|Versión|Historia|Espacio)\s*[：:]/i.test(

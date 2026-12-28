@@ -1,5 +1,5 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=46";
-import { pickNextTranslationTask } from "./translation-queue.js?v=46";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=47";
+import { pickNextTranslationTask } from "./translation-queue.js?v=47";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -7,7 +7,7 @@ import {
   extractEpisodeNumber,
   detectScriptEpisodeByCues,
   createDramaScriptStore
-} from "./script-matcher.js?v=46";
+} from "./script-matcher.js?v=47";
 import {
   translateLines,
   getLastTranslateStats,
@@ -19,9 +19,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=46";
-import { createTetrisModalController } from "./tetris-game.js?v=46";
-import { createDeliveryShotController } from "./delivery-shot.js?v=46";
+} from "./translator.js?v=47";
+import { createTetrisModalController } from "./tetris-game.js?v=47";
+import { createDeliveryShotController } from "./delivery-shot.js?v=47";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
@@ -29,8 +29,8 @@ import {
   captureVideoFrameDataUrl,
   openIllustratedPdfExport,
   createAnnotatorController
-} from "./review-snapshot.js?v=46";
-import { runDramaHealthScan } from "./drama-health-check.js?v=46";
+} from "./review-snapshot.js?v=47";
+import { runDramaHealthScan } from "./drama-health-check.js?v=47";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -40,7 +40,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=46";
+} from "./folder-parser.js?v=47";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -56,7 +56,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=46";
+} from "./jianying-browser-exporter.js?v=47";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -908,7 +908,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=46", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=47", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
