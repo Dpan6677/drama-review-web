@@ -1,6 +1,7 @@
 import http from "node:http";
 import net from "node:net";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, execFile } from "node:child_process";
@@ -10,6 +11,265 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 18765);
 const HOST = "127.0.0.1";
 const JY_SCRIPT = path.join(__dirname, "jianying-capture.ps1");
+const NATIVE_ASR_STAGE_DIR = path.join(
+  process.env.LOCALAPPDATA || os.tmpdir(),
+  "DramaDeliveryHelper",
+  "native-asr"
+);
+const ASR_MUSIC_RE = /^\s*(?:\[[^\]]*(?:blank|music|m[uú]sica|applause|aplausos|laughter|risas|silence|silencio|noise|ruido|inaudible|sound|sfx)[^\]]*\]|\([^)]*(?:music|m[uú]sica|applause|aplausos|laughter|risas|silence|silencio|noise|ruido|inaudible|sound|sfx)[^)]*\)|[♪♫♬\s.,!?¡¿\-—]+)\s*$/i;
+let asrQueue = Promise.resolve();
+let cachedNativeAsr = null;
+
+function isAsciiPath(p) {
+  return /^[\x20-\x7E]*$/.test(String(p || ""));
+}
+
+function copyFileIfSizeDiffers(src, dst) {
+  if (!fs.existsSync(src)) return false;
+  const srcStat = fs.statSync(src);
+  if (fs.existsSync(dst)) {
+    const dstStat = fs.statSync(dst);
+    if (dstStat.size === srcStat.size) return false;
+  }
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  fs.copyFileSync(src, dst);
+  return true;
+}
+
+function pickBestModelFile(modelsDir) {
+  if (!modelsDir || !fs.existsSync(modelsDir)) return "";
+  let files = [];
+  try {
+    files = fs.readdirSync(modelsDir).filter((f) => /^ggml-.*\.bin$/i.test(f));
+  } catch {
+    return "";
+  }
+  if (files.length === 0) return "";
+  const priority = [
+    /ggml-small\.bin$/i,
+    /ggml-medium\.bin$/i,
+    /ggml-large-v3-turbo/i,
+    /ggml-base\.bin$/i,
+    /ggml-tiny\.bin$/i
+  ];
+  for (const re of priority) {
+    const hit = files.find((f) => re.test(f));
+    if (hit) return path.join(modelsDir, hit);
+  }
+  return path.join(modelsDir, files[0]);
+}
+
+function ensureNativeWhisperReady() {
+  if (
+    cachedNativeAsr &&
+    fs.existsSync(cachedNativeAsr.cliPath) &&
+    fs.existsSync(cachedNativeAsr.modelPath)
+  ) {
+    return cachedNativeAsr;
+  }
+
+  const localAppData = process.env.LOCALAPPDATA || "";
+  const cliCandidates = [
+    process.env.WHISPER_CLI_PATH || "",
+    path.join(__dirname, "bin", "whisper-cli.exe"),
+    path.join(NATIVE_ASR_STAGE_DIR, "whisper-cli.exe"),
+    "D:\\方治平\\短剧审片工作台——桑版\\_release\\runtime-win\\whisper-cli.exe",
+    "W:\\短剧审片工作台\\_release\\runtime-win\\whisper-cli.exe",
+    localAppData ? path.join(localAppData, "VideoTranslatorWeb", "client_app", "bin", "win", "whisper-cli.exe") : ""
+  ].filter(Boolean);
+
+  const modelDirCandidates = [
+    process.env.WHISPER_MODEL_PATH || "",
+    path.join(__dirname, "models"),
+    NATIVE_ASR_STAGE_DIR,
+    "D:\\方治平\\短剧审片工作台——桑版\\_release\\models",
+    "W:\\短剧审片工作台\\_release\\models",
+    localAppData ? path.join(localAppData, "VideoTranslatorWeb", "client_app", "models") : ""
+  ].filter(Boolean);
+
+  let foundCli = "";
+  for (const c of cliCandidates) {
+    if (fs.existsSync(c)) {
+      foundCli = c;
+      break;
+    }
+  }
+
+  let foundModel = "";
+  for (const m of modelDirCandidates) {
+    if (fs.existsSync(m)) {
+      const st = fs.statSync(m);
+      if (st.isFile() && /\.bin$/i.test(m)) {
+        foundModel = m;
+        break;
+      }
+      if (st.isDirectory()) {
+        const picked = pickBestModelFile(m);
+        if (picked) {
+          foundModel = picked;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!foundCli || !foundModel) {
+    return { ready: false, engine: "whisper.cpp", cliPath: "", modelPath: "", modelName: "", threads: 0 };
+  }
+
+  let runCli = foundCli;
+  let runModel = foundModel;
+
+  // whisper-cli.exe on Windows uses ANSI fopen, which fails on non-ASCII (Chinese) paths.
+  // Stage executable, sibling DLLs, and model once into an ASCII-safe directory.
+  if (!isAsciiPath(foundCli) || !isAsciiPath(foundModel)) {
+    try {
+      fs.mkdirSync(NATIVE_ASR_STAGE_DIR, { recursive: true });
+      const cliDir = path.dirname(foundCli);
+      const cliTarget = path.join(NATIVE_ASR_STAGE_DIR, path.basename(foundCli));
+      copyFileIfSizeDiffers(foundCli, cliTarget);
+      for (const ent of fs.readdirSync(cliDir)) {
+        if (/\.dll$/i.test(ent)) {
+          copyFileIfSizeDiffers(path.join(cliDir, ent), path.join(NATIVE_ASR_STAGE_DIR, ent));
+        }
+      }
+      const modelTarget = path.join(NATIVE_ASR_STAGE_DIR, path.basename(foundModel));
+      copyFileIfSizeDiffers(foundModel, modelTarget);
+      runCli = cliTarget;
+      runModel = modelTarget;
+    } catch (err) {
+      console.error("[native-asr] stage error:", err?.message || err);
+    }
+  }
+
+  const threads = Math.max(2, Math.min(8, os.cpus()?.length || 4));
+  cachedNativeAsr = {
+    ready: fs.existsSync(runCli) && fs.existsSync(runModel),
+    engine: "whisper.cpp",
+    cliPath: runCli,
+    modelPath: runModel,
+    modelName: path.basename(runModel),
+    threads
+  };
+  return cachedNativeAsr;
+}
+
+function readRawBodyBuffer(req, maxBytes = 25 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error("音频请求体过大"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function runWhisperCppOnce(asrInfo, wavBuffer, lang = "auto") {
+  const id = crypto.randomBytes(6).toString("hex");
+  const wavPath = path.join(os.tmpdir(), `drama-asr-${id}.wav`);
+  const outPrefix = path.join(os.tmpdir(), `drama-asr-${id}-out`);
+  const jsonPath = `${outPrefix}.json`;
+  const cleanLang = ["es", "en", "auto", "zh", "fr", "pt", "de", "ja", "ko"].includes(String(lang || "").toLowerCase())
+    ? String(lang).toLowerCase()
+    : "auto";
+  const t0 = Date.now();
+
+  return new Promise((resolve, reject) => {
+    try {
+      fs.writeFileSync(wavPath, wavBuffer);
+    } catch (err) {
+      reject(new Error(`写入临时 WAV 失败: ${err?.message || err}`));
+      return;
+    }
+
+    const args = [
+      "-m",
+      asrInfo.modelPath,
+      "-f",
+      wavPath,
+      "-l",
+      cleanLang,
+      "-t",
+      String(asrInfo.threads || 4),
+      "-oj",
+      "-of",
+      outPrefix,
+      "-sns",
+      "-np"
+    ];
+
+    execFile(
+      asrInfo.cliPath,
+      args,
+      { cwd: path.dirname(asrInfo.cliPath), timeout: 180000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
+      (err, _stdout, stderr) => {
+        try {
+          if (err) {
+            reject(new Error(`whisper-cli 失败: ${String(stderr || err.message).trim().slice(0, 240)}`));
+            return;
+          }
+          if (!fs.existsSync(jsonPath)) {
+            reject(new Error("whisper-cli 未生成输出 JSON"));
+            return;
+          }
+          const raw = fs.readFileSync(jsonPath, "utf8");
+          const parsed = JSON.parse(raw);
+          const cues = [];
+          for (const seg of parsed?.transcription || []) {
+            const text = String(seg?.text || "")
+              .replace(/\s+/g, " ")
+              .trim();
+            if (!text || ASR_MUSIC_RE.test(text)) continue;
+            const fromMs = Number(seg?.offsets?.from ?? 0);
+            const toMs = Number(seg?.offsets?.to ?? fromMs + 500);
+            const start = Math.max(0, fromMs / 1000);
+            const end = Math.max(start + 0.1, toMs / 1000);
+            cues.push({ start, end, text });
+          }
+          resolve({
+            ok: true,
+            cues,
+            language: parsed?.result?.language || cleanLang,
+            elapsedMs: Date.now() - t0,
+            engine: "whisper.cpp",
+            model: asrInfo.modelName
+          });
+        } catch (parseErr) {
+          reject(new Error(`解析 whisper.cpp 输出失败: ${parseErr?.message || parseErr}`));
+        } finally {
+          for (const p of [wavPath, jsonPath]) {
+            try {
+              if (fs.existsSync(p)) fs.unlinkSync(p);
+            } catch {
+              // Ignore cleanup error
+            }
+          }
+        }
+      }
+    );
+  });
+}
+
+function enqueueNativeAsr(wavBuffer, lang) {
+  const task = () => {
+    const asrInfo = ensureNativeWhisperReady();
+    if (!asrInfo.ready) {
+      throw new Error("未检测到本地 whisper-cli.exe 或 ggml 模型文件");
+    }
+    return runWhisperCppOnce(asrInfo, wavBuffer, lang);
+  };
+  const p = asrQueue.then(task, task);
+  asrQueue = p.catch(() => {});
+  return p;
+}
 
 const jobs = new Map();
 let activeChild = null;
@@ -716,16 +976,35 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/health") {
       const jy = await checkJianyingDry();
       const browserPath = findBrowserExecutable();
+      const asr = ensureNativeWhisperReady();
       sendJson(res, 200, {
         ok: true,
-        version: "1.2.0",
+        version: "1.3.0",
         port: PORT,
         jianyingRunning: jy.running,
         jianyingTitle: jy.title,
         ocrReady: jy.ocrReady,
         browserPath: Boolean(browserPath),
-        browserName: browserPath ? path.basename(browserPath) : ""
+        browserName: browserPath ? path.basename(browserPath) : "",
+        nativeAsr: {
+          ready: asr.ready,
+          engine: asr.engine,
+          modelName: asr.modelName,
+          threads: asr.threads
+        }
       });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/asr") {
+      const lang = url.searchParams.get("lang") || "auto";
+      const wavBuf = await readRawBodyBuffer(req, 25 * 1024 * 1024);
+      if (!wavBuf || wavBuf.length < 44) {
+        sendJson(res, 400, { ok: false, error: "WAV 音频数据为空或过短" });
+        return;
+      }
+      const result = await enqueueNativeAsr(wavBuf, lang);
+      sendJson(res, 200, result);
       return;
     }
 

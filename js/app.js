@@ -1,5 +1,5 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=42";
-import { pickNextTranslationTask } from "./translation-queue.js?v=42";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=43";
+import { pickNextTranslationTask } from "./translation-queue.js?v=43";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -7,7 +7,7 @@ import {
   extractEpisodeNumber,
   detectScriptEpisodeByCues,
   createDramaScriptStore
-} from "./script-matcher.js?v=42";
+} from "./script-matcher.js?v=43";
 import {
   translateLines,
   getLastTranslateStats,
@@ -19,9 +19,18 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=42";
-import { createTetrisModalController } from "./tetris-game.js?v=42";
-import { createDeliveryShotController } from "./delivery-shot.js?v=42";
+} from "./translator.js?v=43";
+import { createTetrisModalController } from "./tetris-game.js?v=43";
+import { createDeliveryShotController } from "./delivery-shot.js?v=43";
+import {
+  saveSnapshotDataUrl,
+  loadSnapshotDataUrl,
+  deleteSnapshotDataUrl,
+  captureVideoFrameDataUrl,
+  openIllustratedPdfExport,
+  createAnnotatorController
+} from "./review-snapshot.js?v=43";
+import { runDramaHealthScan } from "./drama-health-check.js?v=43";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -31,7 +40,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=42";
+} from "./folder-parser.js?v=43";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -47,7 +56,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=42";
+} from "./jianying-browser-exporter.js?v=43";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -180,6 +189,11 @@ const el = {
   btnApproveEp: $("btnApproveEp"),
   btnNeedsFixEp: $("btnNeedsFixEp"),
   btnResetEp: $("btnResetEp"),
+  optLocalWhisperCpp: $("optLocalWhisperCpp"),
+  btnFramePrev: $("btnFramePrev"),
+  btnFrameNext: $("btnFrameNext"),
+  btnLoop3s: $("btnLoop3s"),
+  btnHealthCheck: $("btnHealthCheck"),
 
   tabModeNote: $("tabModeNote"),
   tabModeRedo: $("tabModeRedo"),
@@ -196,10 +210,16 @@ const el = {
   btnPlus1s: $("btnPlus1s"),
   btnQuoteSub: $("btnQuoteSub"),
   tagChips: $("tagChips"),
+  noteSnapRow: $("noteSnapRow"),
+  noteSnapThumb: $("noteSnapThumb"),
+  btnNoteSnapRecap: $("btnNoteSnapRecap"),
+  btnNoteSnapAnnotate: $("btnNoteSnapAnnotate"),
+  btnNoteSnapClear: $("btnNoteSnapClear"),
   noteInput: $("noteInput"),
   btnSaveNote: $("btnSaveNote"),
   notesList: $("notesList"),
   btnCopyReview: $("btnCopyReview"),
+  btnExportNotePdf: $("btnExportNotePdf"),
 
   redosTitle: $("redosTitle"),
   btnRedoScope: $("btnRedoScope"),
@@ -212,10 +232,46 @@ const el = {
   redoEndPill: $("redoEndPill"),
   btnSetRedoEnd: $("btnSetRedoEnd"),
   redoTagChips: $("redoTagChips"),
+  redoSnapRow: $("redoSnapRow"),
+  redoSnapThumb: $("redoSnapThumb"),
+  btnRedoSnapRecap: $("btnRedoSnapRecap"),
+  btnRedoSnapAnnotate: $("btnRedoSnapAnnotate"),
+  btnRedoSnapClear: $("btnRedoSnapClear"),
   redoInput: $("redoInput"),
   btnSaveRedo: $("btnSaveRedo"),
   redoList: $("redoList"),
   btnCopyRedos: $("btnCopyRedos"),
+  btnExportRedoPdf: $("btnExportRedoPdf"),
+
+  annotateModal: $("annotateModal"),
+  annotateCanvas: $("annotateCanvas"),
+  btnAnnotToolRect: $("btnAnnotToolRect"),
+  btnAnnotToolArrow: $("btnAnnotToolArrow"),
+  btnAnnotToolText: $("btnAnnotToolText"),
+  btnAnnotUndo: $("btnAnnotUndo"),
+  btnAnnotClear: $("btnAnnotClear"),
+  btnAnnotSave: $("btnAnnotSave"),
+  btnAnnotClose: $("btnAnnotClose"),
+
+  pdfExportModal: $("pdfExportModal"),
+  inpPdfGenerator: $("inpPdfGenerator"),
+  inpPdfReviewer: $("inpPdfReviewer"),
+  selPdfScope: $("selPdfScope"),
+  btnClosePdfModal: $("btnClosePdfModal"),
+  btnConfirmPdfExport: $("btnConfirmPdfExport"),
+
+  healthCheckModal: $("healthCheckModal"),
+  inpHealthMinDur: $("inpHealthMinDur"),
+  btnStartHealthScan: $("btnStartHealthScan"),
+  btnStopHealthScan: $("btnStopHealthScan"),
+  btnHealthTabOverview: $("btnHealthTabOverview"),
+  btnHealthTabCovers: $("btnHealthTabCovers"),
+  btnCloseHealthModal: $("btnCloseHealthModal"),
+  healthProgText: $("healthProgText"),
+  healthSummaryChips: $("healthSummaryChips"),
+  healthOverviewPane: $("healthOverviewPane"),
+  healthTableBody: $("healthTableBody"),
+  healthCoverWallPane: $("healthCoverWallPane"),
 
   jianyingModal: $("jianyingModal"),
   btnPickJyDir: $("btnPickJyDir"),
@@ -365,7 +421,18 @@ const state = {
     storage: typeof window !== "undefined" ? window.localStorage : null,
     keyPrefix: SCRIPT_KEY_PREFIX
   }),
-  scriptEpOverrides: {}
+  scriptEpOverrides: {},
+  loop3sActive: false,
+  loop3sStart: 0,
+  loop3sEnd: 0,
+  prevSubMode: "zh",
+  draftNoteSnapDataUrl: "",
+  draftRedoSnapDataUrl: "",
+  healthReport: null,
+  healthIgnoredEps: new Set(),
+  healthAbortCtrl: null,
+  healthTab: "overview",
+  nativeAsrInfo: { ready: false, modelName: "" }
 };
 
 const DEFAULT_EMPTY_TITLE = "丢入总文件夹，再把任意一集文件夹拖到播放框里";
@@ -830,7 +897,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=42", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=43", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1059,25 +1126,51 @@ async function processClip(
         return { preempted: false };
       }
 
-      if (getActiveClip() === clip) {
-        el.transProgress.textContent = state.workerDownloadHint
-          ? `下载模型中：${state.workerDownloadHint}`
-          : `浏览器 AI 识别中：${clip.name}...`;
+      let usedNative = false;
+      if (model === "local-whisper-cpp") {
+        if (getActiveClip() === clip) {
+          el.transProgress.textContent = `本地原生 whisper.cpp 极速识别中：${clip.name}...`;
+        }
+        try {
+          const wavBytes = encodePcm16Wav(samples, 16000);
+          const asrUrl = `http://127.0.0.1:18765/api/asr?lang=${encodeURIComponent(sourceLang)}`;
+          const resp = await fetch(asrUrl, {
+            method: "POST",
+            headers: { "Content-Type": "audio/wav" },
+            body: wavBytes
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok) {
+            throw new Error(data.error || `HTTP ${resp.status}`);
+          }
+          rawCues = Array.isArray(data.cues) ? data.cues : [];
+          usedNative = true;
+        } catch (nativeErr) {
+          showToast(`本地 whisper.cpp 不可用（${nativeErr?.message || nativeErr}），自动切回浏览器 Base 模型`, 4200);
+        }
       }
 
-      const res = await callWorker(
-        {
-          type: "transcribe",
-          model,
-          mirror,
-          forceWasm,
-          audio: samples,
-          language: sourceLang,
-          durationSec
-        },
-        [samples.buffer]
-      );
-      rawCues = Array.isArray(res?.cues) ? res.cues : [];
+      if (!usedNative) {
+        if (getActiveClip() === clip) {
+          el.transProgress.textContent = state.workerDownloadHint
+            ? `下载模型中：${state.workerDownloadHint}`
+            : `浏览器 AI 识别中：${clip.name}...`;
+        }
+
+        const res = await callWorker(
+          {
+            type: "transcribe",
+            model: model === "local-whisper-cpp" ? "onnx-community/whisper-base" : model,
+            mirror,
+            forceWasm,
+            audio: samples,
+            language: sourceLang,
+            durationSec
+          },
+          [samples.buffer]
+        );
+        rawCues = Array.isArray(res?.cues) ? res.cues : [];
+      }
     }
 
     if (clip.needsRequeue) {
@@ -2528,6 +2621,7 @@ async function playClipAtIndex(clipIdx, seekSec = 0, { autoPlay = true } = {}) {
   }
   const srcUrl = state.blobUrls.get(clip.id);
 
+  toggleLoop3s(true);
   el.player.src = srcUrl;
   el.player.load();
   state.lastSubKey = "";
@@ -3132,10 +3226,14 @@ function renderEpisodeFolders() {
       countPillTxt = `${doneCnt}/${ep.clips.length}${state.priorityQueue.length > 0 ? " 暂停" : " 已译"}`;
     }
 
+    const healthEp = state.healthReport?.episodes?.find((h) => h.epId === ep.id);
+    const hasHealthWarn =
+      Boolean(healthEp && healthEp.issues && healthEp.issues.length > 0 && !state.healthIgnoredEps.has(ep.name));
     div.innerHTML = `
       <span class="ep-drag-handle" title="按住拖到左侧播放框">⋮⋮</span>
       <span class="ep-badge ${badgeCls}">${badgeTxt}</span>
       <span class="ep-name" title="${escapeHtml(ep.name)}">${escapeHtml(ep.name)}</span>
+      ${hasHealthWarn ? `<span class="ep-health-tag" title="${escapeHtml(healthEp.issues.map((x) => x.label).join("；"))}">⚠️</span>` : ""}
       ${jyInfo ? `<span class="ep-jy-tag" title="已导入剪映草稿「${escapeHtml(jyInfo.draftName || "")}」">🎬</span>` : ""}
       <span class="${countPillCls}">${countPillTxt}</span>
       ${redoPendingCnt > 0 ? `<span class="ep-meta" title="待重做素材标记">🔁${redoPendingCnt}</span>` : ""}
@@ -3213,6 +3311,86 @@ function updateComposerTimeUi() {
   el.composerTime.classList.toggle("locked", Boolean(state.capturedLocked));
 }
 
+let annotatorCtrl = null;
+const PDF_PREFS_KEY = "drama_cloud_pdf_prefs_v1";
+
+function renderDraftSnapshot(kind) {
+  const isNote = kind === "note";
+  const row = isNote ? el.noteSnapRow : el.redoSnapRow;
+  const thumb = isNote ? el.noteSnapThumb : el.redoSnapThumb;
+  const dataUrl = isNote ? state.draftNoteSnapDataUrl : state.draftRedoSnapDataUrl;
+  if (!row || !thumb) return;
+  if (dataUrl) {
+    thumb.src = dataUrl;
+    row.style.display = "flex";
+  } else {
+    thumb.removeAttribute("src");
+    row.style.display = "none";
+  }
+}
+
+function captureDraftSnapshot(kind) {
+  const dataUrl = captureVideoFrameDataUrl(el.player);
+  if (!dataUrl) return "";
+  if (kind === "note") state.draftNoteSnapDataUrl = dataUrl;
+  else state.draftRedoSnapDataUrl = dataUrl;
+  renderDraftSnapshot(kind);
+  return dataUrl;
+}
+
+function stepVideoFrame(deltaFrames) {
+  if (!el.player || !el.player.src) return;
+  if (!el.player.paused) el.player.pause();
+  const dur = Number.isFinite(el.player.duration) && el.player.duration > 0 ? el.player.duration : 99999;
+  el.player.currentTime = Math.max(0, Math.min(dur, (el.player.currentTime || 0) + deltaFrames / 30));
+  updateSubtitleOverlay();
+  updateTimelineStrip();
+}
+
+function toggleLoop3s(forceOff = false) {
+  if (forceOff || state.loop3sActive) {
+    state.loop3sActive = false;
+    if (el.btnLoop3s) el.btnLoop3s.classList.remove("btn-active");
+    return;
+  }
+  if (!el.player || !el.player.src) {
+    showToast("请先打开视频再开启 3 秒循环复看");
+    return;
+  }
+  const dur = Number.isFinite(el.player.duration) && el.player.duration > 0 ? el.player.duration : 99999;
+  const t = el.player.currentTime || 0;
+  if (t < 0.5) {
+    state.loop3sStart = 0;
+    state.loop3sEnd = Math.min(dur, 3);
+  } else {
+    state.loop3sStart = Math.max(0, t - 3);
+    state.loop3sEnd = Math.min(dur, Math.max(t, state.loop3sStart + 3));
+  }
+  state.loop3sActive = true;
+  if (el.btnLoop3s) el.btnLoop3s.classList.add("btn-active");
+  el.player.currentTime = state.loop3sStart;
+  el.player.play().catch(() => {});
+  showToast(`🔁 已开启 3 秒循环 (${state.loop3sStart.toFixed(1)}s ~ ${state.loop3sEnd.toFixed(1)}s)，再按 L 取消`, 2200);
+}
+
+async function probeLocalNativeAsr() {
+  if (!el.optLocalWhisperCpp) return;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1600);
+    const res = await fetch("http://127.0.0.1:18765/health", { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data?.nativeAsr?.ready) {
+      state.nativeAsrInfo = data.nativeAsr;
+      el.optLocalWhisperCpp.textContent = `⚡ 本地极速 (whisper.cpp · ${data.nativeAsr.modelName || "small"})`;
+    }
+  } catch {
+    // Helper not running locally — keep default hint option
+  }
+}
+
 function captureCurrentNoteTime({ pauseVideo = false, announce = false } = {}) {
   const ep = getActiveEpisode();
   const clip = getActiveClip();
@@ -3226,8 +3404,9 @@ function captureCurrentNoteTime({ pauseVideo = false, announce = false } = {}) {
   state.capturedMs = Math.floor((el.player.currentTime || 0) * 1000);
   state.capturedLocked = true;
   updateComposerTimeUi();
+  captureDraftSnapshot("note");
   if (announce) {
-    showToast(`已锁定批注时间点：${formatMsPrecise(state.capturedMs)}`, 1800);
+    showToast(`已锁定批注时间点并抓取截图：${formatMsPrecise(state.capturedMs)}`, 1800);
   }
   return true;
 }
@@ -3267,6 +3446,7 @@ function enterQuickRedo() {
   if (state.redoEndMs <= state.redoStartMs) state.redoEndMs = state.redoStartMs + 2000;
   el.redoStartPill.textContent = formatMs(state.redoStartMs);
   el.redoEndPill.textContent = formatMs(state.redoEndMs);
+  captureDraftSnapshot("redo");
   if (state.layoutMode !== "vertical" && el.sidebar.classList.contains("hidden")) {
     el.sidebar.classList.remove("hidden");
     el.btnToggleSidebar.textContent = "隐藏侧边栏";
@@ -3291,16 +3471,24 @@ function saveCurrentNote() {
 
   const ms = state.capturedLocked ? state.capturedMs : Math.floor((el.player.currentTime || 0) * 1000);
   const mergedMs = getClipOffsetMs(ep, state.activeClipIndex) + ms;
+  const noteId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const snapData = state.draftNoteSnapDataUrl || captureVideoFrameDataUrl(el.player);
+  let snapshotId = "";
+  if (snapData) {
+    snapshotId = `note_${noteId}`;
+    saveSnapshotDataUrl(snapshotId, snapData);
+  }
 
   state.notes.push({
-    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    id: noteId,
     episodeName: ep.name,
     clipFileName: clip.name,
     clipIndex: state.activeClipIndex,
     timeMs: ms,
     mergedTimeMs: mergedMs,
     tags,
-    comment
+    comment,
+    snapshotId
   });
 
   if (ep.status === "unreviewed") ep.status = "needsfix";
@@ -3309,6 +3497,8 @@ function saveCurrentNote() {
   state.selectedTags.clear();
   state.capturedLocked = false;
   state.capturedMs = 0;
+  state.draftNoteSnapDataUrl = "";
+  renderDraftSnapshot("note");
   updateComposerTimeUi();
   renderTagChips();
   renderEpisodeFolders();
@@ -3368,8 +3558,32 @@ function renderNotes() {
       </div>
       ${subMetaHtml}
       ${n.tags ? `<div class="note-tags">[${escapeHtml(n.tags)}]</div>` : ""}
-      <div class="note-text">${escapeHtml(n.comment || "（无文字说明）")}</div>
+      ${
+        n.snapshotId
+          ? `<div class="note-body-with-snap"><img class="snap-thumb-card" data-snap-id="${escapeHtml(n.snapshotId)}" alt="截图" title="点击放大并画框标注" /><div class="note-text">${escapeHtml(n.comment || "（无文字说明）")}</div></div>`
+          : `<div class="note-text">${escapeHtml(n.comment || "（无文字说明）")}</div>`
+      }
     `;
+    if (n.snapshotId) {
+      const imgEl = card.querySelector(".snap-thumb-card");
+      loadSnapshotDataUrl(n.snapshotId).then((url) => {
+        if (url && imgEl) imgEl.src = url;
+        else if (imgEl) imgEl.style.display = "none";
+      });
+      if (imgEl) {
+        imgEl.onclick = async (e) => {
+          e.stopPropagation();
+          const curUrl = await loadSnapshotDataUrl(n.snapshotId);
+          if (curUrl && annotatorCtrl) {
+            annotatorCtrl.open(curUrl, async (merged) => {
+              await saveSnapshotDataUrl(n.snapshotId, merged);
+              imgEl.src = merged;
+              showToast("已保存标注后的批注截图");
+            });
+          }
+        };
+      }
+    }
 
     const jumpToThisNote = async () => {
       const targetEp = state.episodeFolders.find((e) => e.name === n.episodeName);
@@ -3408,6 +3622,7 @@ function renderNotes() {
     card.querySelector(".btn-red").onclick = (e) => {
       e.stopPropagation();
       if (state.activeNoteId === n.id) state.activeNoteId = "";
+      if (n.snapshotId) deleteSnapshotDataUrl(n.snapshotId);
       state.notes = state.notes.filter((x) => x.id !== n.id);
       renderEpisodeFolders();
       renderNotes();
@@ -3459,8 +3674,16 @@ function saveCurrentRedo() {
     ? Math.round((clip.duration || 0) * 1000)
     : Math.max(state.redoStartMs, state.redoEndMs);
 
+  const redoId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const redoSnap = state.draftRedoSnapDataUrl || captureVideoFrameDataUrl(el.player);
+  let snapshotId = "";
+  if (redoSnap) {
+    snapshotId = `redo_${redoId}`;
+    saveSnapshotDataUrl(snapshotId, redoSnap);
+  }
+
   state.redos.push({
-    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    id: redoId,
     episodeName: ep.name,
     clipFileName: fullEpisode ? `整集(${ep.clips.length}段)` : clip.name,
     clipIndex: fullEpisode ? -1 : state.activeClipIndex,
@@ -3470,12 +3693,15 @@ function saveCurrentRedo() {
     endMs,
     tags,
     reason,
+    snapshotId,
     done: false
   });
 
   ep.status = "needsfix";
 
   el.redoInput.value = "";
+  state.draftRedoSnapDataUrl = "";
+  renderDraftSnapshot("redo");
   el.chkRedoFullClip.checked = false;
   if (el.chkRedoFullEpisode) el.chkRedoFullEpisode.checked = false;
   syncRedoScopeUi();
@@ -3541,8 +3767,32 @@ function renderRedos() {
         </div>
       </div>
       ${r.tags ? `<div class="note-tags">[${escapeHtml(r.tags)}]</div>` : ""}
-      <div class="note-text">${escapeHtml(r.reason || "（未填文字要求）")}</div>
+      ${
+        r.snapshotId
+          ? `<div class="note-body-with-snap"><img class="snap-thumb-card" data-snap-id="${escapeHtml(r.snapshotId)}" alt="截图" title="点击放大并画框标注" /><div class="note-text">${escapeHtml(r.reason || "（未填文字要求）")}</div></div>`
+          : `<div class="note-text">${escapeHtml(r.reason || "（未填文字要求）")}</div>`
+      }
     `;
+    if (r.snapshotId) {
+      const imgEl = card.querySelector(".snap-thumb-card");
+      loadSnapshotDataUrl(r.snapshotId).then((url) => {
+        if (url && imgEl) imgEl.src = url;
+        else if (imgEl) imgEl.style.display = "none";
+      });
+      if (imgEl) {
+        imgEl.onclick = async (e) => {
+          e.stopPropagation();
+          const curUrl = await loadSnapshotDataUrl(r.snapshotId);
+          if (curUrl && annotatorCtrl) {
+            annotatorCtrl.open(curUrl, async (merged) => {
+              await saveSnapshotDataUrl(r.snapshotId, merged);
+              imgEl.src = merged;
+              showToast("已保存标注后的重做截图");
+            });
+          }
+        };
+      }
+    }
     card.querySelector(".redo-jump").onclick = async () => {
       const ep = state.episodeFolders.find((e) => e.name === r.episodeName);
       if (!ep) {
@@ -3570,6 +3820,7 @@ function renderRedos() {
       persistReview();
     };
     btns[1].onclick = () => {
+      if (r.snapshotId) deleteSnapshotDataUrl(r.snapshotId);
       state.redos = state.redos.filter((x) => x.id !== r.id);
       renderClipStrip();
       renderEpisodeFolders();
@@ -5152,6 +5403,7 @@ function bindEvents() {
   el.btnSetRedoStart.addEventListener("click", () => {
     state.redoStartMs = Math.floor((el.player.currentTime || 0) * 1000);
     el.redoStartPill.textContent = formatMs(state.redoStartMs);
+    captureDraftSnapshot("redo");
   });
   el.btnSetRedoEnd.addEventListener("click", () => {
     state.redoEndMs = Math.floor((el.player.currentTime || 0) * 1000);
@@ -5405,8 +5657,306 @@ function bindEvents() {
     showToast
   });
 
+  if (el.btnFramePrev) el.btnFramePrev.addEventListener("click", () => stepVideoFrame(-1));
+  if (el.btnFrameNext) el.btnFrameNext.addEventListener("click", () => stepVideoFrame(1));
+  if (el.btnLoop3s) el.btnLoop3s.addEventListener("click", () => toggleLoop3s());
+
+  // Draft snapshot controls
+  if (el.btnNoteSnapRecap) el.btnNoteSnapRecap.addEventListener("click", () => captureDraftSnapshot("note"));
+  if (el.btnNoteSnapClear) {
+    el.btnNoteSnapClear.addEventListener("click", () => {
+      state.draftNoteSnapDataUrl = "";
+      renderDraftSnapshot("note");
+    });
+  }
+  const openNoteDraftAnnot = () => {
+    if (state.draftNoteSnapDataUrl && annotatorCtrl) {
+      annotatorCtrl.open(state.draftNoteSnapDataUrl, (merged) => {
+        state.draftNoteSnapDataUrl = merged;
+        renderDraftSnapshot("note");
+      });
+    }
+  };
+  if (el.btnNoteSnapAnnotate) el.btnNoteSnapAnnotate.addEventListener("click", openNoteDraftAnnot);
+  if (el.noteSnapThumb) el.noteSnapThumb.addEventListener("click", openNoteDraftAnnot);
+
+  if (el.btnRedoSnapRecap) el.btnRedoSnapRecap.addEventListener("click", () => captureDraftSnapshot("redo"));
+  if (el.btnRedoSnapClear) {
+    el.btnRedoSnapClear.addEventListener("click", () => {
+      state.draftRedoSnapDataUrl = "";
+      renderDraftSnapshot("redo");
+    });
+  }
+  const openRedoDraftAnnot = () => {
+    if (state.draftRedoSnapDataUrl && annotatorCtrl) {
+      annotatorCtrl.open(state.draftRedoSnapDataUrl, (merged) => {
+        state.draftRedoSnapDataUrl = merged;
+        renderDraftSnapshot("redo");
+      });
+    }
+  };
+  if (el.btnRedoSnapAnnotate) el.btnRedoSnapAnnotate.addEventListener("click", openRedoDraftAnnot);
+  if (el.redoSnapThumb) el.redoSnapThumb.addEventListener("click", openRedoDraftAnnot);
+
+  // Annotator controller
+  annotatorCtrl = createAnnotatorController({
+    modal: el.annotateModal,
+    canvas: el.annotateCanvas,
+    btnRect: el.btnAnnotToolRect,
+    btnArrow: el.btnAnnotToolArrow,
+    btnText: el.btnAnnotToolText,
+    colorBtns: Array.from(document.querySelectorAll("#annotateModal .color-dot")),
+    btnUndo: el.btnAnnotUndo,
+    btnClear: el.btnAnnotClear,
+    btnSave: el.btnAnnotSave,
+    btnClose: el.btnAnnotClose
+  });
+
+  // Illustrated PDF export modal
+  const openPdfModal = (defaultScope = "both") => {
+    if (!el.pdfExportModal) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(PDF_PREFS_KEY) || "{}");
+      if (el.inpPdfGenerator && saved.generator) el.inpPdfGenerator.value = saved.generator;
+      if (el.inpPdfReviewer && saved.reviewer) el.inpPdfReviewer.value = saved.reviewer;
+    } catch {}
+    if (el.selPdfScope) el.selPdfScope.value = defaultScope;
+    el.pdfExportModal.classList.add("show");
+  };
+  if (el.btnExportNotePdf) el.btnExportNotePdf.addEventListener("click", () => openPdfModal("notes"));
+  if (el.btnExportRedoPdf) el.btnExportRedoPdf.addEventListener("click", () => openPdfModal("redos"));
+  if (el.btnClosePdfModal) el.btnClosePdfModal.addEventListener("click", () => el.pdfExportModal.classList.remove("show"));
+  if (el.pdfExportModal) {
+    el.pdfExportModal.addEventListener("click", (e) => {
+      if (e.target === el.pdfExportModal) el.pdfExportModal.classList.remove("show");
+    });
+  }
+  if (el.btnConfirmPdfExport) {
+    el.btnConfirmPdfExport.addEventListener("click", async () => {
+      const scope = el.selPdfScope?.value || "both";
+      const generator = (el.inpPdfGenerator?.value || "").trim();
+      const reviewer = (el.inpPdfReviewer?.value || "").trim();
+      try {
+        localStorage.setItem(PDF_PREFS_KEY, JSON.stringify({ generator, reviewer }));
+      } catch {}
+      const epOrder = new Map(state.episodeFolders.map((e, i) => [e.name, i]));
+      const items = [];
+      if (scope === "both" || scope === "notes") {
+        for (const n of state.notes) {
+          const img = n.snapshotId ? await loadSnapshotDataUrl(n.snapshotId) : "";
+          items.push({
+            kind: "note",
+            episodeName: n.episodeName,
+            clipName: n.clipFileName,
+            timeLabel: formatMsPrecise(n.timeMs),
+            tags: n.tags,
+            text: n.comment,
+            imageDataUrl: img,
+            order: epOrder.has(n.episodeName) ? epOrder.get(n.episodeName) : 99999,
+            sortMs: n.timeMs || 0
+          });
+        }
+      }
+      if (scope === "both" || scope === "redos") {
+        for (const r of state.redos.filter((x) => !x.done)) {
+          const img = r.snapshotId ? await loadSnapshotDataUrl(r.snapshotId) : "";
+          items.push({
+            kind: "redo",
+            episodeName: r.episodeName,
+            clipName: r.clipFileName,
+            timeLabel: r.fullEpisode ? "整集重做" : r.fullClip ? "整段重做" : `${formatMs(r.startMs)}~${formatMs(r.endMs)}`,
+            tags: r.tags,
+            text: r.reason,
+            imageDataUrl: img,
+            order: epOrder.has(r.episodeName) ? epOrder.get(r.episodeName) : 99999,
+            sortMs: r.startMs || 0
+          });
+        }
+      }
+      items.sort((a, b) => a.order - b.order || a.sortMs - b.sortMs);
+      if (items.length === 0) {
+        showToast("当前所选范围内没有可导出的批注或待重做记录");
+        return;
+      }
+      const modeLabel = scope === "notes" ? "修改批注单" : scope === "redos" ? "待重做返工单" : "修改批注与重做返工单";
+      const out = openIllustratedPdfExport({
+        dramaName: state.rootName || "未命名",
+        reviewer,
+        generator,
+        modeLabel,
+        items
+      });
+      if (!out.ok) showToast(out.error, 4000);
+      else el.pdfExportModal.classList.remove("show");
+    });
+  }
+
+  // Full-Drama Health Check & Cover Wall
+  const setHealthTab = (tab) => {
+    state.healthTab = tab;
+    if (el.btnHealthTabOverview) el.btnHealthTabOverview.classList.toggle("btn-active", tab === "overview");
+    if (el.btnHealthTabCovers) el.btnHealthTabCovers.classList.toggle("btn-active", tab === "covers");
+    if (el.healthOverviewPane) el.healthOverviewPane.style.display = tab === "overview" ? "block" : "none";
+    if (el.healthCoverWallPane) el.healthCoverWallPane.style.display = tab === "covers" ? "grid" : "none";
+  };
+
+  const renderHealthReport = () => {
+    const rep = state.healthReport;
+    if (!el.healthSummaryChips || !el.healthTableBody || !el.healthCoverWallPane) return;
+    if (!rep) {
+      el.healthSummaryChips.innerHTML = "";
+      el.healthTableBody.innerHTML = "";
+      el.healthCoverWallPane.innerHTML = "";
+      return;
+    }
+    const chips = [];
+    chips.push(`<span class="health-chip">共 ${rep.summary.totalEps} 集</span>`);
+    if (rep.majorityRes) chips.push(`<span class="health-chip">主流分辨率：${escapeHtml(rep.majorityRes)}</span>`);
+    chips.push(
+      rep.missingEps.length > 0
+        ? `<span class="health-chip is-err">漏集：第 ${rep.missingEps.slice(0, 12).join("、")} 集</span>`
+        : `<span class="health-chip is-ok">✓ 无漏集</span>`
+    );
+    if (rep.duplicateEps.length > 0) {
+      chips.push(`<span class="health-chip is-warn">重集：第 ${rep.duplicateEps.join("、")} 集</span>`);
+    }
+    const activeIssueEps = rep.episodes.filter(
+      (e) => e.issues.length > 0 && !state.healthIgnoredEps.has(e.name)
+    ).length;
+    chips.push(
+      activeIssueEps > 0
+        ? `<span class="health-chip is-err">异常集：${activeIssueEps} 集</span>`
+        : `<span class="health-chip is-ok">✓ 全部正常</span>`
+    );
+    el.healthSummaryChips.innerHTML = chips.join("");
+
+    el.healthTableBody.innerHTML = "";
+    el.healthCoverWallPane.innerHTML = "";
+    for (const h of rep.episodes) {
+      const ignored = state.healthIgnoredEps.has(h.name);
+      const resTxt = Array.from(new Set(h.resolutions || [])).join(" / ") || "-";
+      const tailTxt = h.tailBlackFrame ? `⚠️ 黑幕(亮度${h.tailLuma})` : "正常";
+      const issueHtml =
+        h.issues.length > 0
+          ? h.issues.map((it) => `<span class="health-issue-pill">${escapeHtml(it.label)}</span>`).join("")
+          : `<span style="color:var(--green-text); font-weight:600;">✓ 正常</span>`;
+      const tr = document.createElement("tr");
+      if (ignored) tr.className = "is-ignored";
+      tr.innerHTML = `
+        <td><b>${escapeHtml(h.name)}</b></td>
+        <td>${h.clipCount}</td>
+        <td>${Math.round(h.totalDurationSec || 0)}s</td>
+        <td>${escapeHtml(resTxt)}</td>
+        <td>${escapeHtml(tailTxt)}</td>
+        <td>${issueHtml}</td>
+        <td style="white-space:nowrap;">
+          <button type="button" class="btn btn-xs" data-act="jump">定位</button>
+          ${h.issues.length > 0 ? `<button type="button" class="btn btn-xs" data-act="ignore">${ignored ? "恢复" : "✕ 忽略"}</button>` : ""}
+        </td>
+      `;
+      tr.querySelector('[data-act="jump"]').onclick = () => {
+        const ep = state.episodeFolders.find((x) => x.id === h.epId);
+        if (ep) {
+          el.healthCheckModal.classList.remove("show");
+          loadAndPlayEpisode(ep, 0);
+        }
+      };
+      const ignBtn = tr.querySelector('[data-act="ignore"]');
+      if (ignBtn) {
+        ignBtn.onclick = () => {
+          if (state.healthIgnoredEps.has(h.name)) state.healthIgnoredEps.delete(h.name);
+          else state.healthIgnoredEps.add(h.name);
+          renderHealthReport();
+          renderEpisodeFolders();
+        };
+      }
+      el.healthTableBody.appendChild(tr);
+
+      const cw = document.createElement("div");
+      cw.className = "cover-wall-card" + (h.issues.length > 0 && !ignored ? " has-issue" : "");
+      cw.innerHTML = `
+        ${h.coverDataUrl ? `<img src="${h.coverDataUrl}" alt="${escapeHtml(h.name)}" />` : `<div style="aspect-ratio:9/14; display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:11px;">无画面</div>`}
+        <div class="cover-wall-meta">
+          <span title="${escapeHtml(h.name)}">${escapeHtml(h.name)}</span>
+          <span>${h.issues.length > 0 && !ignored ? "⚠️" : "✓"}</span>
+        </div>
+      `;
+      cw.onclick = () => {
+        const ep = state.episodeFolders.find((x) => x.id === h.epId);
+        if (ep) {
+          el.healthCheckModal.classList.remove("show");
+          loadAndPlayEpisode(ep, 0);
+        }
+      };
+      el.healthCoverWallPane.appendChild(cw);
+    }
+  };
+
+  if (el.btnHealthCheck) {
+    el.btnHealthCheck.addEventListener("click", () => {
+      if (!el.healthCheckModal) return;
+      renderHealthReport();
+      setHealthTab(state.healthTab || "overview");
+      el.healthCheckModal.classList.add("show");
+    });
+  }
+  if (el.btnCloseHealthModal) el.btnCloseHealthModal.addEventListener("click", () => el.healthCheckModal.classList.remove("show"));
+  if (el.healthCheckModal) {
+    el.healthCheckModal.addEventListener("click", (e) => {
+      if (e.target === el.healthCheckModal) el.healthCheckModal.classList.remove("show");
+    });
+  }
+  if (el.btnHealthTabOverview) el.btnHealthTabOverview.addEventListener("click", () => setHealthTab("overview"));
+  if (el.btnHealthTabCovers) el.btnHealthTabCovers.addEventListener("click", () => setHealthTab("covers"));
+  if (el.btnStopHealthScan) {
+    el.btnStopHealthScan.addEventListener("click", () => {
+      if (state.healthAbortCtrl) state.healthAbortCtrl.abort();
+    });
+  }
+  if (el.btnStartHealthScan) {
+    el.btnStartHealthScan.addEventListener("click", async () => {
+      if (state.episodeFolders.length === 0) {
+        showToast("请先导入剧集文件夹再运行全集质检");
+        return;
+      }
+      const minDur = Math.max(5, Number(el.inpHealthMinDur?.value) || 55);
+      const ctrl = new AbortController();
+      state.healthAbortCtrl = ctrl;
+      el.btnStartHealthScan.disabled = true;
+      el.btnStopHealthScan.style.display = "inline-flex";
+      try {
+        const rep = await runDramaHealthScan(state.episodeFolders, {
+          minDurationSec: minDur,
+          signal: ctrl.signal,
+          onProgress: (done, total, epName) => {
+            if (el.healthProgText) {
+              el.healthProgText.textContent = `正在体检 (${done}/${total})：${epName}...`;
+            }
+          }
+        });
+        state.healthReport = rep;
+        renderHealthReport();
+        renderEpisodeFolders();
+        if (el.healthProgText) {
+          el.healthProgText.textContent = ctrl.signal.aborted
+            ? `体检已手动停止（已完成 ${rep.summary.totalEps} 集）`
+            : `体检完成！共 ${rep.summary.totalEps} 集 · 异常 ${rep.summary.issueEpCount} 集 · 漏集 ${rep.summary.missingCount} 集`;
+        }
+      } finally {
+        state.healthAbortCtrl = null;
+        el.btnStartHealthScan.disabled = false;
+        el.btnStopHealthScan.style.display = "none";
+      }
+    });
+  }
+
   window.addEventListener("keydown", (e) => {
-    if (el.tetrisModal && el.tetrisModal.classList.contains("show")) return;
+    if (
+      (el.tetrisModal && el.tetrisModal.classList.contains("show")) ||
+      (el.annotateModal && el.annotateModal.classList.contains("show"))
+    ) {
+      return;
+    }
     const tag = (e.target && e.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (e.key === " ") {
@@ -5421,6 +5971,27 @@ function bindEvents() {
     } else if (e.key === "ArrowRight" && el.player.src) {
       e.preventDefault();
       el.player.currentTime = Math.min(el.player.duration || 99999, (el.player.currentTime || 0) + 3);
+    } else if (e.key === "," && el.player.src) {
+      e.preventDefault();
+      stepVideoFrame(-1);
+    } else if (e.key === "." && el.player.src) {
+      e.preventDefault();
+      stepVideoFrame(1);
+    } else if (e.key === "l" || e.key === "L") {
+      e.preventDefault();
+      toggleLoop3s();
+    } else if (e.key === "c" || e.key === "C") {
+      e.preventDefault();
+      if (el.selSubMode.value === "off") {
+        el.selSubMode.value = state.prevSubMode || "zh";
+      } else {
+        state.prevSubMode = el.selSubMode.value || "zh";
+        el.selSubMode.value = "off";
+      }
+      savePrefs();
+      state.lastSubKey = "";
+      updateSubtitleOverlay();
+      showToast(el.selSubMode.value === "off" ? "已隐藏字幕（按 C 恢复）" : "已显示字幕", 1400);
     } else if (e.key === "m" || e.key === "M") {
       e.preventDefault();
       enterQuickMark();
@@ -5436,6 +6007,9 @@ function bindEvents() {
 
 function tickLoop() {
   if (!el.player.paused && !el.player.ended) {
+    if (state.loop3sActive && el.player.currentTime >= state.loop3sEnd) {
+      el.player.currentTime = state.loop3sStart;
+    }
     updateSubtitleOverlay();
     updateTimelineStrip();
   }
@@ -5469,6 +6043,7 @@ function init() {
   }
   loadScriptEpOverrides();
   loadScriptForDrama(state.rootName || "");
+  probeLocalNativeAsr();
   requestAnimationFrame(tickLoop);
 }
 

@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=42" />
+  <link rel="stylesheet" href="./styles.css?v=43" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -56,6 +56,7 @@
           <option value="onnx-community/whisper-base" selected>Whisper Base (~80MB 均衡推荐)</option>
           <option value="onnx-community/whisper-small">Whisper Small (~240MB 西语高精)</option>
           <option value="onnx-community/whisper-large-v3-turbo">Whisper Large-v3-Turbo (~720MB 西语/抗BGM旗舰)</option>
+          <option value="local-whisper-cpp" id="optLocalWhisperCpp">⚡ 本地极速 (whisper.cpp Small · 需开助手)</option>
         </select>
       </div>
 
@@ -218,6 +219,12 @@
                 <button class="btn btn-sm speed-btn" data-rate="1.5">1.5x</button>
                 <button class="btn btn-sm speed-btn" data-rate="2">2x</button>
               </div>
+
+              <div class="ctrl-group" title="精审排查工具：, / . 逐帧步进，L 循环复看当前 3 秒，C 一键开关字幕">
+                <button class="btn btn-xs" type="button" id="btnFramePrev" title="逐帧后退 (,)">⏮ 逐帧</button>
+                <button class="btn btn-xs" type="button" id="btnFrameNext" title="逐帧前进 (.)">逐帧 ⏭</button>
+                <button class="btn btn-xs" type="button" id="btnLoop3s" title="循环复看当前 3 秒 (L)">🔁 3秒</button>
+              </div>
             </div>
 
             <div class="spacer"></div>
@@ -250,6 +257,7 @@
             <span class="sec-title" id="epTitle">分集文件夹 (0)</span>
             <div style="display:flex; align-items:center; gap:6px;">
               <span style="font-size:11.5px; color:var(--muted);" id="epStats"></span>
+              <button class="btn btn-xs" type="button" id="btnHealthCheck" title="全集基础质检：自动检测时长不足、分辨率不一致、片尾黑幕、漏集/重集，并生成封面墙">🩺 全集质检</button>
               <button class="btn btn-xs" type="button" id="btnSyncDramaFolder" title="增量扫描当前剧集文件夹，自动关联新放入的分集或片段（保留已有字幕与调序；切回网页也会自动检测）">🔄 刷新新视频</button>
             </div>
           </div>
@@ -297,18 +305,27 @@
                 <button class="btn btn-xs" id="btnQuoteSub" title="把当前画面译文填入备注">引用当前字幕</button>
               </div>
               <div class="chip-row" id="tagChips"></div>
-              <textarea id="noteInput" placeholder="输入批注说明（按 M 暂停打点，Enter 保存并继续播放，B 切重做模式）"></textarea>
+              <div class="snap-preview-row" id="noteSnapRow" style="display:none;">
+                <img class="snap-thumb" id="noteSnapThumb" alt="批注截图" title="点击放大并画框标注" />
+                <div style="display:flex; gap:4px; flex-wrap:wrap; flex:1;">
+                  <button class="btn btn-xs" type="button" id="btnNoteSnapRecap" title="重新抓取当前视频画面">📷 重抓</button>
+                  <button class="btn btn-xs" type="button" id="btnNoteSnapAnnotate" title="在截图上画框、箭头或写字">✏️ 框选标注</button>
+                  <button class="btn btn-xs btn-red" type="button" id="btnNoteSnapClear" title="移除截图">✕</button>
+                </div>
+              </div>
+              <textarea id="noteInput" placeholder="输入批注说明（按 M 暂停打点自动截图，Enter 保存并继续播放，B 切重做模式）"></textarea>
               <div class="composer-foot">
-                <span style="font-size:11px; color:var(--muted);">Enter 保存 · B 切模式</span>
+                <span style="font-size:11px; color:var(--muted);">Enter 保存 · C 开关字幕 · L 循环3秒</span>
                 <button class="btn btn-primary btn-sm" id="btnSaveNote">保存批注</button>
               </div>
             </div>
 
             <div class="scroll-list" id="notesList"></div>
 
-            <button class="btn btn-primary" style="width:100%; margin-top:8px; flex-shrink:0;" id="btnCopyReview">
-              一键复制修改批注（发微信 / 飞书）
-            </button>
+            <div class="review-export-row">
+              <button class="btn btn-primary btn-sm" id="btnCopyReview">一键复制批注</button>
+              <button class="btn btn-green btn-sm" id="btnExportNotePdf" title="导出带截图的 A4 排版 PDF 修改意见单">📕 带图 PDF</button>
+            </div>
           </div>
 
           <!-- 重做模式面板 -->
@@ -342,18 +359,27 @@
                 </div>
               </div>
               <div class="chip-row" id="redoTagChips"></div>
+              <div class="snap-preview-row" id="redoSnapRow" style="display:none;">
+                <img class="snap-thumb" id="redoSnapThumb" alt="重做截图" title="点击放大并画框标注" />
+                <div style="display:flex; gap:4px; flex-wrap:wrap; flex:1;">
+                  <button class="btn btn-xs" type="button" id="btnRedoSnapRecap" title="重新抓取当前视频画面">📷 重抓</button>
+                  <button class="btn btn-xs" type="button" id="btnRedoSnapAnnotate" title="在截图上画框、箭头或写字">✏️ 框选标注</button>
+                  <button class="btn btn-xs btn-red" type="button" id="btnRedoSnapClear" title="移除截图">✕</button>
+                </div>
+              </div>
               <textarea id="redoInput" placeholder="描述需要重新生成哪里（如：2秒处女主转身脸崩了，要求保持正面）"></textarea>
               <div class="composer-foot">
-                <span style="font-size:11px; color:var(--muted);">按 R 抓取时间 · Enter 保存</span>
+                <span style="font-size:11px; color:var(--muted);">按 R 抓取时间与截图 · Enter 保存</span>
                 <button class="btn btn-amber btn-sm" id="btnSaveRedo">保存重做标记</button>
               </div>
             </div>
 
             <div class="scroll-list" id="redoList"></div>
 
-            <button class="btn btn-amber" style="width:100%; margin-top:8px; flex-shrink:0;" id="btnCopyRedos">
-              一键复制重做清单（发剪辑 / AI 重跑）
-            </button>
+            <div class="review-export-row">
+              <button class="btn btn-amber btn-sm" id="btnCopyRedos">一键复制重做</button>
+              <button class="btn btn-green btn-sm" id="btnExportRedoPdf" title="导出带截图的 A4 排版 PDF 重做清单">📕 带图 PDF</button>
+            </div>
           </div>
         </div>
       </div>
@@ -714,8 +740,102 @@
     </div>
   </div>
 
+  <!-- Canvas Screenshot Annotator Modal -->
+  <div class="modal-backdrop" id="annotateModal">
+    <div class="modal-card modal-xl">
+      <h3>✏️ 截图画框标注</h3>
+      <div class="delivery-row" style="margin-bottom:4px;">
+        <button class="btn btn-sm btn-active" type="button" id="btnAnnotToolRect">▭ 画框</button>
+        <button class="btn btn-sm" type="button" id="btnAnnotToolArrow">➜ 箭头</button>
+        <button class="btn btn-sm" type="button" id="btnAnnotToolText">T 文字</button>
+        <div style="display:flex; gap:6px; align-items:center; margin-left:6px;">
+          <button type="button" class="color-dot active" data-color="#ff3b30" style="background:#ff3b30;" title="红色"></button>
+          <button type="button" class="color-dot" data-color="#ffcc00" style="background:#ffcc00;" title="黄色"></button>
+          <button type="button" class="color-dot" data-color="#34c759" style="background:#34c759;" title="绿色"></button>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn btn-sm" type="button" id="btnAnnotUndo">↩ 撤销</button>
+        <button class="btn btn-sm" type="button" id="btnAnnotClear">清空</button>
+        <button class="btn btn-primary btn-sm" type="button" id="btnAnnotSave">✅ 保存标注</button>
+        <button class="btn btn-sm" type="button" id="btnAnnotClose">关闭</button>
+      </div>
+      <div class="annotate-canvas-wrap">
+        <canvas id="annotateCanvas"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- Illustrated PDF Export Modal -->
+  <div class="modal-backdrop" id="pdfExportModal">
+    <div class="modal-card">
+      <h3>📕 导出带图 PDF 返工单</h3>
+      <div class="delivery-section">
+        <div class="delivery-row">
+          <span class="delivery-mini-label" style="width:68px;">生成师</span>
+          <input type="text" class="llm-input" id="inpPdfGenerator" placeholder="例如：张三（用于自动命名 PDF）" style="flex:1;" />
+        </div>
+        <div class="delivery-row">
+          <span class="delivery-mini-label" style="width:68px;">审片人</span>
+          <input type="text" class="llm-input" id="inpPdfReviewer" placeholder="例如：李四（会记住你的名字）" style="flex:1;" />
+        </div>
+        <div class="delivery-row">
+          <span class="delivery-mini-label" style="width:68px;">导出内容</span>
+          <select id="selPdfScope" style="flex:1;">
+            <option value="both">批注 + 待重做清单（全部）</option>
+            <option value="notes">仅导出修改批注</option>
+            <option value="redos">仅导出待重做清单</option>
+          </select>
+        </div>
+        <div class="delivery-tip">点击下方按钮后会打开打印预览，把目标打印机选为「另存为 PDF」即可（文件名已自动填为：<code>生成师-剧名-审片人-修改意见</code>）。</div>
+      </div>
+      <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:12px;">
+        <button class="btn btn-sm" type="button" id="btnClosePdfModal">取消</button>
+        <button class="btn btn-green btn-sm" type="button" id="btnConfirmPdfExport">📕 生成并打开 PDF 打印</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full-Drama Health Check & Cover Wall Modal -->
+  <div class="modal-backdrop" id="healthCheckModal">
+    <div class="modal-card modal-xl">
+      <h3>🩺 全集基础质检 & 封面墙</h3>
+      <div class="delivery-status-bar">
+        <div class="delivery-row">
+          <span class="delivery-mini-label">最短时长阈值(秒)</span>
+          <input type="number" class="llm-input" id="inpHealthMinDur" value="55" min="5" max="600" style="width:68px;" />
+          <button class="btn btn-primary btn-sm" type="button" id="btnStartHealthScan">🔍 开始体检</button>
+          <button class="btn btn-red btn-sm" type="button" id="btnStopHealthScan" style="display:none;">⏹ 停止</button>
+        </div>
+        <div class="delivery-row">
+          <button class="btn btn-sm btn-active" type="button" id="btnHealthTabOverview">📊 基础总览</button>
+          <button class="btn btn-sm" type="button" id="btnHealthTabCovers">🖼️ 封面墙</button>
+          <button class="btn btn-sm" type="button" id="btnCloseHealthModal">关闭</button>
+        </div>
+      </div>
+      <div id="healthProgText" class="delivery-tip" style="margin-top:6px;">点击「开始体检」自动检查每集时长、分辨率一致性、片尾黑幕、漏集/重集并抓取开头封面。</div>
+      <div class="health-summary-chips" id="healthSummaryChips"></div>
+      <div id="healthOverviewPane" class="health-table-wrap">
+        <table class="health-table">
+          <thead>
+            <tr>
+              <th>分集</th>
+              <th>段数</th>
+              <th>总时长</th>
+              <th>分辨率</th>
+              <th>片尾画面</th>
+              <th>质检结果</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="healthTableBody"></tbody>
+        </table>
+      </div>
+      <div id="healthCoverWallPane" class="cover-wall-grid" style="display:none;"></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=42"></script>
+  <script type="module" src="./js/app.js?v=43"></script>
 </body>
 </html>

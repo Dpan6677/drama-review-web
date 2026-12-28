@@ -284,3 +284,49 @@ export async function extractAudio16kMono(file, { vocalEnhance = true } = {}) {
     durationSec: decoded.duration + audioDelaySec
   };
 }
+
+/**
+ * Encode mono Float32Array PCM samples (-1..1) into a standard 16-bit PCM WAV byte buffer.
+ * Used when routing audio to the local native whisper.cpp helper (/api/asr).
+ *
+ * @param {Float32Array} float32Samples
+ * @param {number} [sampleRate=16000]
+ * @returns {Uint8Array}
+ */
+export function encodePcm16Wav(float32Samples, sampleRate = 16000) {
+  const len = float32Samples ? float32Samples.length : 0;
+  const dataSize = len * 2;
+  const buf = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buf);
+
+  const writeStr = (off, str) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(off + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // linear PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeStr(36, "data");
+  view.setUint32(40, dataSize, true);
+
+  let off = 44;
+  for (let i = 0; i < len; i++) {
+    let s = float32Samples[i];
+    if (!Number.isFinite(s)) s = 0;
+    else if (s > 1) s = 1;
+    else if (s < -1) s = -1;
+    view.setInt16(off, s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff), true);
+    off += 2;
+  }
+  return new Uint8Array(buf);
+}
