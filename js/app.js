@@ -1,5 +1,5 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=48";
-import { pickNextTranslationTask } from "./translation-queue.js?v=48";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=49";
+import { pickNextTranslationTask } from "./translation-queue.js?v=49";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -7,7 +7,7 @@ import {
   extractEpisodeNumber,
   detectScriptEpisodeByCues,
   createDramaScriptStore
-} from "./script-matcher.js?v=48";
+} from "./script-matcher.js?v=49";
 import {
   translateLines,
   getLastTranslateStats,
@@ -19,9 +19,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=48";
-import { createTetrisModalController } from "./tetris-game.js?v=48";
-import { createDeliveryShotController } from "./delivery-shot.js?v=48";
+} from "./translator.js?v=49";
+import { createTetrisModalController } from "./tetris-game.js?v=49";
+import { createDeliveryShotController } from "./delivery-shot.js?v=49";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
@@ -29,8 +29,8 @@ import {
   captureVideoFrameDataUrl,
   openIllustratedPdfExport,
   createAnnotatorController
-} from "./review-snapshot.js?v=48";
-import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=48";
+} from "./review-snapshot.js?v=49";
+import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=49";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -40,7 +40,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=48";
+} from "./folder-parser.js?v=49";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -56,7 +56,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=48";
+} from "./jianying-browser-exporter.js?v=49";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -912,7 +912,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=48", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=49", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -3839,6 +3839,7 @@ function saveCurrentRedo() {
   renderClipStrip();
   renderEpisodeFolders();
   renderRedos();
+  renderCurrentEpisodeHealthCard();
   renderDramaBar();
   persistReview();
   showToast(
@@ -5992,6 +5993,86 @@ function bindEvents() {
     });
   }
 
+  if (el.btnHealthCheck) {
+    el.btnHealthCheck.addEventListener("click", () => {
+      if (!el.healthCheckModal) return;
+      renderHealthReport();
+      setHealthTab(state.healthTab || "overview");
+      el.healthCheckModal.classList.add("show");
+    });
+  }
+  if (el.btnCloseHealthModal) el.btnCloseHealthModal.addEventListener("click", () => el.healthCheckModal.classList.remove("show"));
+  if (el.healthCheckModal) {
+    el.healthCheckModal.addEventListener("click", (e) => {
+      if (e.target === el.healthCheckModal) el.healthCheckModal.classList.remove("show");
+    });
+  }
+  if (el.btnHealthTabOverview) el.btnHealthTabOverview.addEventListener("click", () => setHealthTab("overview"));
+  if (el.btnHealthTabCovers) el.btnHealthTabCovers.addEventListener("click", () => setHealthTab("covers"));
+  if (el.btnStopHealthScan) {
+    el.btnStopHealthScan.addEventListener("click", () => {
+      if (state.healthAbortCtrl) state.healthAbortCtrl.abort();
+    });
+  }
+  if (el.btnStartHealthScan) {
+    el.btnStartHealthScan.addEventListener("click", startDramaHealthScan);
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (
+      (el.tetrisModal && el.tetrisModal.classList.contains("show")) ||
+      (el.annotateModal && el.annotateModal.classList.contains("show"))
+    ) {
+      return;
+    }
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (e.key === " ") {
+      if (el.player.src) {
+        e.preventDefault();
+        if (el.player.paused) el.player.play().catch(() => {});
+        else el.player.pause();
+      }
+    } else if (e.key === "ArrowLeft" && el.player.src) {
+      e.preventDefault();
+      el.player.currentTime = Math.max(0, (el.player.currentTime || 0) - 3);
+    } else if (e.key === "ArrowRight" && el.player.src) {
+      e.preventDefault();
+      el.player.currentTime = Math.min(el.player.duration || 99999, (el.player.currentTime || 0) + 3);
+    } else if (e.key === "," && el.player.src) {
+      e.preventDefault();
+      stepVideoFrame(-1);
+    } else if (e.key === "." && el.player.src) {
+      e.preventDefault();
+      stepVideoFrame(1);
+    } else if (e.key === "l" || e.key === "L") {
+      e.preventDefault();
+      toggleLoop3s();
+    } else if (e.key === "c" || e.key === "C") {
+      e.preventDefault();
+      if (el.selSubMode.value === "off") {
+        el.selSubMode.value = state.prevSubMode || "zh";
+      } else {
+        state.prevSubMode = el.selSubMode.value || "zh";
+        el.selSubMode.value = "off";
+      }
+      savePrefs();
+      state.lastSubKey = "";
+      updateSubtitleOverlay();
+      showToast(el.selSubMode.value === "off" ? "已隐藏字幕（按 C 恢复）" : "已显示字幕", 1400);
+    } else if (e.key === "m" || e.key === "M") {
+      e.preventDefault();
+      enterQuickMark();
+    } else if (e.key === "r" || e.key === "R") {
+      e.preventDefault();
+      enterQuickRedo();
+    } else if (e.key === "b" || e.key === "B") {
+      e.preventDefault();
+      setReviewMode(state.reviewMode === "note" ? "redo" : "note", true);
+    }
+  });
+}
+
 /* ---------------- Full-Drama Health Check & Inline Card ---------------- */
 function saveCurrentDramaHealthState() {
   if (!state.rootName) return;
@@ -6289,86 +6370,6 @@ async function startDramaHealthScan() {
     if (el.btnStopHealthScan) el.btnStopHealthScan.style.display = "none";
     renderCurrentEpisodeHealthCard();
   }
-}
-
-  if (el.btnHealthCheck) {
-    el.btnHealthCheck.addEventListener("click", () => {
-      if (!el.healthCheckModal) return;
-      renderHealthReport();
-      setHealthTab(state.healthTab || "overview");
-      el.healthCheckModal.classList.add("show");
-    });
-  }
-  if (el.btnCloseHealthModal) el.btnCloseHealthModal.addEventListener("click", () => el.healthCheckModal.classList.remove("show"));
-  if (el.healthCheckModal) {
-    el.healthCheckModal.addEventListener("click", (e) => {
-      if (e.target === el.healthCheckModal) el.healthCheckModal.classList.remove("show");
-    });
-  }
-  if (el.btnHealthTabOverview) el.btnHealthTabOverview.addEventListener("click", () => setHealthTab("overview"));
-  if (el.btnHealthTabCovers) el.btnHealthTabCovers.addEventListener("click", () => setHealthTab("covers"));
-  if (el.btnStopHealthScan) {
-    el.btnStopHealthScan.addEventListener("click", () => {
-      if (state.healthAbortCtrl) state.healthAbortCtrl.abort();
-    });
-  }
-  if (el.btnStartHealthScan) {
-    el.btnStartHealthScan.addEventListener("click", startDramaHealthScan);
-  }
-
-  window.addEventListener("keydown", (e) => {
-    if (
-      (el.tetrisModal && el.tetrisModal.classList.contains("show")) ||
-      (el.annotateModal && el.annotateModal.classList.contains("show"))
-    ) {
-      return;
-    }
-    const tag = (e.target && e.target.tagName) || "";
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    if (e.key === " ") {
-      if (el.player.src) {
-        e.preventDefault();
-        if (el.player.paused) el.player.play().catch(() => {});
-        else el.player.pause();
-      }
-    } else if (e.key === "ArrowLeft" && el.player.src) {
-      e.preventDefault();
-      el.player.currentTime = Math.max(0, (el.player.currentTime || 0) - 3);
-    } else if (e.key === "ArrowRight" && el.player.src) {
-      e.preventDefault();
-      el.player.currentTime = Math.min(el.player.duration || 99999, (el.player.currentTime || 0) + 3);
-    } else if (e.key === "," && el.player.src) {
-      e.preventDefault();
-      stepVideoFrame(-1);
-    } else if (e.key === "." && el.player.src) {
-      e.preventDefault();
-      stepVideoFrame(1);
-    } else if (e.key === "l" || e.key === "L") {
-      e.preventDefault();
-      toggleLoop3s();
-    } else if (e.key === "c" || e.key === "C") {
-      e.preventDefault();
-      if (el.selSubMode.value === "off") {
-        el.selSubMode.value = state.prevSubMode || "zh";
-      } else {
-        state.prevSubMode = el.selSubMode.value || "zh";
-        el.selSubMode.value = "off";
-      }
-      savePrefs();
-      state.lastSubKey = "";
-      updateSubtitleOverlay();
-      showToast(el.selSubMode.value === "off" ? "已隐藏字幕（按 C 恢复）" : "已显示字幕", 1400);
-    } else if (e.key === "m" || e.key === "M") {
-      e.preventDefault();
-      enterQuickMark();
-    } else if (e.key === "r" || e.key === "R") {
-      e.preventDefault();
-      enterQuickRedo();
-    } else if (e.key === "b" || e.key === "B") {
-      e.preventDefault();
-      setReviewMode(state.reviewMode === "note" ? "redo" : "note", true);
-    }
-  });
 }
 
 function tickLoop() {
