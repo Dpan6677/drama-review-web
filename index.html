@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=45" />
+  <link rel="stylesheet" href="./styles.css?v=46" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -58,6 +58,7 @@
           <option value="onnx-community/whisper-large-v3-turbo">Whisper Large-v3-Turbo (~720MB 西语/抗BGM旗舰)</option>
           <option value="local-whisper-cpp" id="optLocalWhisperCpp">⚡ 本地极速 (whisper.cpp Small · 需开助手)</option>
         </select>
+        <button class="btn btn-xs" type="button" id="btnNativeAsrModal" title="下载并启用本机原生 whisper.cpp 极速识别引擎（小黑窗助手，无需安装依赖）">⚡ 本地加速</button>
       </div>
 
       <div class="ctrl-group">
@@ -834,8 +835,48 @@
     </div>
   </div>
 
+  <!-- Native Local Whisper.cpp ASR Download & Launch Modal -->
+  <div class="modal-backdrop" id="nativeAsrModal">
+    <div class="modal-card">
+      <h3>⚡ 本地极速语音识别（whisper.cpp 助手）</h3>
+      <div class="delivery-status-bar is-offline" id="nativeAsrStatusBar">
+        <span id="nativeAsrStatusText">正在检测本地助手 (127.0.0.1:18768)...</span>
+        <div class="delivery-status-actions">
+          <button class="btn btn-xs" type="button" id="btnCheckNativeAsr">🔄 检测连接</button>
+        </div>
+      </div>
+
+      <div class="delivery-section">
+        <div class="delivery-label">只需 2 步，电脑多核跑满，西语识别更快更准：</div>
+        <div class="delivery-row" style="margin-top:2px;">
+          <a class="btn btn-primary btn-sm" href="./delivery-helper.zip" download="短剧本地加速与截图助手_Windows免安装版.zip" style="text-decoration:none;">📦 一键下载本地加速助手 (.zip · 约50KB)</a>
+        </div>
+        <div class="delivery-tip" style="line-height:1.65; color:var(--text);">
+          <b>① 下载后</b>：双击压缩包里的 <code>启动交付截图助手.bat</code>（可拖到桌面方便下次点一下直接开）。<br />
+          <b>② 保持黑窗口开着</b>（最小化没关系），本弹窗会自动变成绿色「已就绪」。<br />
+          <span style="color:var(--muted);">* 浏览器出于安全限制无法自动替你双击运行下载的 .bat，手动双击一次即可。公司内网电脑会自动从共享盘读取 Node 和 ggml-small.bin 模型，免安装。</span>
+        </div>
+      </div>
+
+      <div class="delivery-section" id="nativeAsrInstallWrap" style="display:none;">
+        <div class="delivery-label">当前电脑未在局域网共享盘找到模型（外网电脑可一键在线下载）</div>
+        <div class="delivery-row">
+          <button class="btn btn-amber btn-sm" type="button" id="btnInstallNativeAsr">⬇️ 一键下载 whisper.cpp + Small 模型 (~480MB)</button>
+        </div>
+        <div class="delivery-prog-track" style="margin-top:4px;"><div class="delivery-prog-fill" id="nativeAsrProgFill"></div></div>
+        <div class="delivery-tip" id="nativeAsrProgText"></div>
+      </div>
+
+      <div style="display:flex; gap:8px; align-items:center; margin-top:12px;">
+        <button class="btn btn-green btn-sm" type="button" id="btnEnableNativeAsr" disabled>🚀 立即切换为本地极速识别</button>
+        <div class="spacer"></div>
+        <button class="btn btn-sm" type="button" id="btnCloseNativeAsrModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=45"></script>
+  <script type="module" src="./js/app.js?v=46"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=45";
-import { pickNextTranslationTask } from "./translation-queue.js?v=45";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=46";
+import { pickNextTranslationTask } from "./translation-queue.js?v=46";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -7,7 +7,7 @@ import {
   extractEpisodeNumber,
   detectScriptEpisodeByCues,
   createDramaScriptStore
-} from "./script-matcher.js?v=45";
+} from "./script-matcher.js?v=46";
 import {
   translateLines,
   getLastTranslateStats,
@@ -19,9 +19,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=45";
-import { createTetrisModalController } from "./tetris-game.js?v=45";
-import { createDeliveryShotController } from "./delivery-shot.js?v=45";
+} from "./translator.js?v=46";
+import { createTetrisModalController } from "./tetris-game.js?v=46";
+import { createDeliveryShotController } from "./delivery-shot.js?v=46";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
@@ -29,8 +29,8 @@ import {
   captureVideoFrameDataUrl,
   openIllustratedPdfExport,
   createAnnotatorController
-} from "./review-snapshot.js?v=45";
-import { runDramaHealthScan } from "./drama-health-check.js?v=45";
+} from "./review-snapshot.js?v=46";
+import { runDramaHealthScan } from "./drama-health-check.js?v=46";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -40,7 +40,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=45";
+} from "./folder-parser.js?v=46";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -56,7 +56,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=45";
+} from "./jianying-browser-exporter.js?v=46";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -190,6 +190,17 @@ const el = {
   btnNeedsFixEp: $("btnNeedsFixEp"),
   btnResetEp: $("btnResetEp"),
   optLocalWhisperCpp: $("optLocalWhisperCpp"),
+  btnNativeAsrModal: $("btnNativeAsrModal"),
+  nativeAsrModal: $("nativeAsrModal"),
+  nativeAsrStatusBar: $("nativeAsrStatusBar"),
+  nativeAsrStatusText: $("nativeAsrStatusText"),
+  btnCheckNativeAsr: $("btnCheckNativeAsr"),
+  nativeAsrInstallWrap: $("nativeAsrInstallWrap"),
+  btnInstallNativeAsr: $("btnInstallNativeAsr"),
+  nativeAsrProgFill: $("nativeAsrProgFill"),
+  nativeAsrProgText: $("nativeAsrProgText"),
+  btnEnableNativeAsr: $("btnEnableNativeAsr"),
+  btnCloseNativeAsrModal: $("btnCloseNativeAsrModal"),
   btnFramePrev: $("btnFramePrev"),
   btnFrameNext: $("btnFrameNext"),
   btnLoop3s: $("btnLoop3s"),
@@ -897,7 +908,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=45", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=46", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -3417,22 +3428,84 @@ function toggleLoop3s(forceOff = false) {
   showToast(`🔁 已开启 3 秒循环 (${state.loop3sStart.toFixed(1)}s ~ ${state.loop3sEnd.toFixed(1)}s)，再按 L 取消`, 2200);
 }
 
+let nativeAsrPollTimer = null;
+let nativeAsrInstallTimer = null;
+
+function renderNativeAsrModalUi(helperOnline, asrInfo) {
+  const ready = Boolean(helperOnline && asrInfo?.ready);
+  if (el.btnNativeAsrModal) {
+    el.btnNativeAsrModal.classList.toggle("btn-active", ready);
+    el.btnNativeAsrModal.textContent = ready ? "⚡ 本地极速:已连" : "⚡ 本地加速";
+  }
+  if (el.optLocalWhisperCpp) {
+    el.optLocalWhisperCpp.textContent = ready
+      ? `⚡ 本地极速 (whisper.cpp · ${asrInfo.modelName || "small"})`
+      : "⚡ 本地极速 (whisper.cpp Small · 需开助手)";
+  }
+  if (!el.nativeAsrStatusBar || !el.nativeAsrStatusText) return;
+  if (ready) {
+    el.nativeAsrStatusBar.className = "delivery-status-bar is-online";
+    el.nativeAsrStatusText.textContent = `✅ 已连接 · 本地极速引擎就绪（${asrInfo.modelName || "ggml-small.bin"} · ${asrInfo.threads || 4} 线程）`;
+    if (el.nativeAsrInstallWrap) el.nativeAsrInstallWrap.style.display = "none";
+    if (el.btnEnableNativeAsr) el.btnEnableNativeAsr.disabled = false;
+  } else if (helperOnline) {
+    el.nativeAsrStatusBar.className = "delivery-status-bar is-warn";
+    el.nativeAsrStatusText.textContent = "⚠️ 本地助手已连接，但尚未检测到 whisper.cpp 引擎或模型，可点下方一键下载";
+    if (el.nativeAsrInstallWrap) el.nativeAsrInstallWrap.style.display = "flex";
+    if (el.btnEnableNativeAsr) el.btnEnableNativeAsr.disabled = true;
+  } else {
+    el.nativeAsrStatusBar.className = "delivery-status-bar is-offline";
+    el.nativeAsrStatusText.textContent = "未检测到本地助手：请点击下方下载，再双击启动小黑窗（启动后会自动变绿）";
+    if (el.nativeAsrInstallWrap) el.nativeAsrInstallWrap.style.display = "none";
+    if (el.btnEnableNativeAsr) el.btnEnableNativeAsr.disabled = true;
+  }
+}
+
 async function probeLocalNativeAsr() {
-  if (!el.optLocalWhisperCpp) return;
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 1600);
     const res = await fetch("http://127.0.0.1:18768/health", { signal: ctrl.signal });
     clearTimeout(timer);
-    if (!res.ok) return;
-    const data = await res.json();
-    if (data?.nativeAsr?.ready) {
-      state.nativeAsrInfo = data.nativeAsr;
-      el.optLocalWhisperCpp.textContent = `⚡ 本地极速 (whisper.cpp · ${data.nativeAsr.modelName || "small"})`;
+    if (!res.ok) {
+      state.nativeAsrInfo = { ready: false, modelName: "" };
+      renderNativeAsrModalUi(false, null);
+      return { online: false, ready: false };
     }
+    const data = await res.json();
+    state.nativeAsrInfo = data?.nativeAsr || { ready: false, modelName: "" };
+    renderNativeAsrModalUi(true, state.nativeAsrInfo);
+    return { online: true, ready: Boolean(state.nativeAsrInfo.ready), data };
   } catch {
-    // Helper not running locally — keep default hint option
+    state.nativeAsrInfo = { ready: false, modelName: "" };
+    renderNativeAsrModalUi(false, null);
+    return { online: false, ready: false };
   }
+}
+
+function stopNativeAsrPolling() {
+  if (nativeAsrPollTimer) {
+    clearInterval(nativeAsrPollTimer);
+    nativeAsrPollTimer = null;
+  }
+  if (nativeAsrInstallTimer) {
+    clearInterval(nativeAsrInstallTimer);
+    nativeAsrInstallTimer = null;
+  }
+}
+
+function openNativeAsrModal() {
+  if (!el.nativeAsrModal) return;
+  el.nativeAsrModal.classList.add("show");
+  probeLocalNativeAsr();
+  stopNativeAsrPolling();
+  nativeAsrPollTimer = setInterval(() => {
+    if (!el.nativeAsrModal.classList.contains("show")) {
+      stopNativeAsrPolling();
+      return;
+    }
+    probeLocalNativeAsr();
+  }, 2500);
 }
 
 function captureCurrentNoteTime({ pauseVideo = false, announce = false } = {}) {
@@ -5001,11 +5074,82 @@ function bindEvents() {
     const ep = getActiveEpisode();
     if (ep) startEpisodePipeline(ep, { retranslateOnly: false, forceReset: true });
   });
-  el.selModel.addEventListener("change", () => {
+  el.selModel.addEventListener("change", async () => {
+    if (el.selModel.value === "local-whisper-cpp") {
+      const st = await probeLocalNativeAsr();
+      if (!st.ready) {
+        openNativeAsrModal();
+      }
+    }
     savePrefs();
     const ep = getActiveEpisode();
     if (ep) startEpisodePipeline(ep, { retranslateOnly: false, forceReset: true });
   });
+
+  if (el.btnNativeAsrModal) {
+    el.btnNativeAsrModal.addEventListener("click", openNativeAsrModal);
+  }
+  if (el.btnCheckNativeAsr) {
+    el.btnCheckNativeAsr.addEventListener("click", () => probeLocalNativeAsr());
+  }
+  if (el.btnCloseNativeAsrModal) {
+    el.btnCloseNativeAsrModal.addEventListener("click", () => {
+      stopNativeAsrPolling();
+      el.nativeAsrModal.classList.remove("show");
+    });
+  }
+  if (el.nativeAsrModal) {
+    el.nativeAsrModal.addEventListener("click", (e) => {
+      if (e.target === el.nativeAsrModal) {
+        stopNativeAsrPolling();
+        el.nativeAsrModal.classList.remove("show");
+      }
+    });
+  }
+  if (el.btnEnableNativeAsr) {
+    el.btnEnableNativeAsr.addEventListener("click", () => {
+      el.selModel.value = "local-whisper-cpp";
+      savePrefs();
+      stopNativeAsrPolling();
+      el.nativeAsrModal.classList.remove("show");
+      showToast("⚡ 已切换为本地极速 whisper.cpp 识别！", 2600);
+      const ep = getActiveEpisode();
+      if (ep) startEpisodePipeline(ep, { retranslateOnly: false, forceReset: true });
+    });
+  }
+  if (el.btnInstallNativeAsr) {
+    el.btnInstallNativeAsr.addEventListener("click", async () => {
+      el.btnInstallNativeAsr.disabled = true;
+      try {
+        await fetch("http://127.0.0.1:18768/api/install-native-asr", { method: "POST" });
+        if (nativeAsrInstallTimer) clearInterval(nativeAsrInstallTimer);
+        nativeAsrInstallTimer = setInterval(async () => {
+          try {
+            const r = await fetch("http://127.0.0.1:18768/api/install-native-asr-status");
+            const d = await r.json();
+            const st = d?.state || {};
+            if (el.nativeAsrProgFill) el.nativeAsrProgFill.style.width = `${st.percent || 0}%`;
+            if (el.nativeAsrProgText) el.nativeAsrProgText.textContent = st.message || "";
+            if (st.status === "done") {
+              clearInterval(nativeAsrInstallTimer);
+              nativeAsrInstallTimer = null;
+              el.btnInstallNativeAsr.disabled = false;
+              await probeLocalNativeAsr();
+            } else if (st.status === "error") {
+              clearInterval(nativeAsrInstallTimer);
+              nativeAsrInstallTimer = null;
+              el.btnInstallNativeAsr.disabled = false;
+            }
+          } catch {
+            // Keep retrying
+          }
+        }, 1000);
+      } catch (err) {
+        el.btnInstallNativeAsr.disabled = false;
+        showToast(`启动下载失败：${err?.message || err}`, 3600);
+      }
+    });
+  }
   el.selTargetLang.addEventListener("change", () => {
     savePrefs();
     updateExportButtonLabel();

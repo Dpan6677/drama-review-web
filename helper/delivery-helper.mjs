@@ -75,6 +75,7 @@ function ensureNativeWhisperReady() {
     path.join(NATIVE_ASR_STAGE_DIR, "whisper-cli.exe"),
     "D:\\方治平\\短剧审片工作台——桑版\\_release\\runtime-win\\whisper-cli.exe",
     "W:\\短剧审片工作台\\_release\\runtime-win\\whisper-cli.exe",
+    "\\\\192.168.110.96\\public\\短剧审片工作台\\_release\\runtime-win\\whisper-cli.exe",
     localAppData ? path.join(localAppData, "VideoTranslatorWeb", "client_app", "bin", "win", "whisper-cli.exe") : ""
   ].filter(Boolean);
 
@@ -84,6 +85,7 @@ function ensureNativeWhisperReady() {
     NATIVE_ASR_STAGE_DIR,
     "D:\\方治平\\短剧审片工作台——桑版\\_release\\models",
     "W:\\短剧审片工作台\\_release\\models",
+    "\\\\192.168.110.96\\public\\短剧审片工作台\\_release\\models",
     localAppData ? path.join(localAppData, "VideoTranslatorWeb", "client_app", "models") : ""
   ].filter(Boolean);
 
@@ -269,6 +271,147 @@ function enqueueNativeAsr(wavBuffer, lang) {
   const p = asrQueue.then(task, task);
   asrQueue = p.catch(() => {});
   return p;
+}
+
+const nativeAsrInstallState = {
+  status: "idle", // idle | running | done | error
+  percent: 0,
+  message: "",
+  error: ""
+};
+
+async function downloadFileWithFallback(urls, destPath, onProgress) {
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  const partPath = `${destPath}.part`;
+  let lastErr = null;
+  for (const u of urls) {
+    try {
+      const resp = await fetch(u, { redirect: "follow" });
+      if (!resp.ok || !resp.body) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const total = Number(resp.headers.get("content-length") || 0);
+      const out = fs.createWriteStream(partPath);
+      const reader = resp.body.getReader();
+      let received = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            out.write(Buffer.from(value));
+            received += value.byteLength;
+            if (onProgress) onProgress(received, total);
+          }
+        }
+      } finally {
+        await new Promise((r) => out.end(r));
+      }
+      if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+      fs.renameSync(partPath, destPath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      try {
+        if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+      } catch {
+        // Ignore cleanup
+      }
+    }
+  }
+  throw lastErr || new Error("下载失败");
+}
+
+async function runInstallNativeAsr() {
+  if (nativeAsrInstallState.status === "running") return;
+  nativeAsrInstallState.status = "running";
+  nativeAsrInstallState.percent = 2;
+  nativeAsrInstallState.error = "";
+  nativeAsrInstallState.message = "正在检测本地及公司共享盘是否已有组件...";
+
+  try {
+    cachedNativeAsr = null;
+    const existing = ensureNativeWhisperReady();
+    if (existing.ready) {
+      nativeAsrInstallState.status = "done";
+      nativeAsrInstallState.percent = 100;
+      nativeAsrInstallState.message = `✅ 已就绪（${existing.modelName}）`;
+      return;
+    }
+
+    fs.mkdirSync(NATIVE_ASR_STAGE_DIR, { recursive: true });
+    const cliTarget = path.join(NATIVE_ASR_STAGE_DIR, "whisper-cli.exe");
+    if (!fs.existsSync(cliTarget)) {
+      nativeAsrInstallState.message = "正在下载 whisper.cpp 可执行引擎（约 15MB）...";
+      const zipPath = path.join(NATIVE_ASR_STAGE_DIR, "whisper-bin-x64.zip");
+      await downloadFileWithFallback(
+        [
+          "https://github.com/ggml-org/whisper.cpp/releases/latest/download/whisper-bin-x64.zip",
+          "https://gh-proxy.com/https://github.com/ggml-org/whisper.cpp/releases/latest/download/whisper-bin-x64.zip"
+        ],
+        zipPath,
+        (got, total) => {
+          const pct = total > 0 ? Math.min(24, Math.round((got / total) * 24)) : 12;
+          nativeAsrInstallState.percent = Math.max(2, pct);
+          nativeAsrInstallState.message = `正在下载 whisper.cpp 引擎 (${(got / 1048576).toFixed(1)} MB)...`;
+        }
+      );
+
+      nativeAsrInstallState.message = "正在解压 whisper.cpp 引擎组件...";
+      const tmpExtract = path.join(NATIVE_ASR_STAGE_DIR, "_extract");
+      const ps = `
+if (Test-Path -LiteralPath '${tmpExtract.replace(/'/g, "''")}') { Remove-Item -LiteralPath '${tmpExtract.replace(/'/g, "''")}' -Recurse -Force }
+Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${tmpExtract.replace(/'/g, "''")}' -Force
+Get-ChildItem -LiteralPath '${tmpExtract.replace(/'/g, "''")}' -Recurse -File | Where-Object { $_.Extension -in @('.exe','.dll') } | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination '${NATIVE_ASR_STAGE_DIR.replace(/'/g, "''")}' -Force }
+Remove-Item -LiteralPath '${tmpExtract.replace(/'/g, "''")}' -Recurse -Force
+Remove-Item -LiteralPath '${zipPath.replace(/'/g, "''")}' -Force -ErrorAction SilentlyContinue
+`;
+      await new Promise((resolve, reject) => {
+        execFile(
+          "powershell.exe",
+          ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePsCommand(ps)],
+          { timeout: 120000, windowsHide: true },
+          (err, _out, stderr) => {
+            if (err) reject(new Error(`解压失败: ${String(stderr || err.message).slice(0, 180)}`));
+            else resolve();
+          }
+        );
+      });
+    }
+
+    const modelTarget = path.join(NATIVE_ASR_STAGE_DIR, "ggml-small.bin");
+    if (!fs.existsSync(modelTarget)) {
+      nativeAsrInstallState.percent = 26;
+      nativeAsrInstallState.message = "正在下载 ggml-small.bin 语音模型（约 465MB，国内镜像）...";
+      await downloadFileWithFallback(
+        [
+          "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+          "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin"
+        ],
+        modelTarget,
+        (got, total) => {
+          const base = total > 0 ? Math.round((got / total) * 72) : 35;
+          nativeAsrInstallState.percent = Math.min(98, 26 + base);
+          nativeAsrInstallState.message = `正在下载 ggml-small.bin 模型 (${(got / 1048576).toFixed(1)} MB${
+            total > 0 ? ` / ${(total / 1048576).toFixed(1)} MB` : ""
+          })...`;
+        }
+      );
+    }
+
+    cachedNativeAsr = null;
+    const verified = ensureNativeWhisperReady();
+    if (!verified.ready) {
+      throw new Error("组件下载完成但未检测到 whisper-cli.exe 或 ggml-small.bin");
+    }
+    nativeAsrInstallState.status = "done";
+    nativeAsrInstallState.percent = 100;
+    nativeAsrInstallState.message = `✅ 安装完成！已就绪（${verified.modelName}）`;
+  } catch (err) {
+    nativeAsrInstallState.status = "error";
+    nativeAsrInstallState.error = err?.message || String(err);
+    nativeAsrInstallState.message = `下载失败：${nativeAsrInstallState.error}`;
+  }
 }
 
 const jobs = new Map();
@@ -979,7 +1122,7 @@ const server = http.createServer(async (req, res) => {
       const asr = ensureNativeWhisperReady();
       sendJson(res, 200, {
         ok: true,
-        version: "1.3.0",
+        version: "1.4.0",
         port: PORT,
         jianyingRunning: jy.running,
         jianyingTitle: jy.title,
@@ -993,6 +1136,17 @@ const server = http.createServer(async (req, res) => {
           threads: asr.threads
         }
       });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/install-native-asr") {
+      runInstallNativeAsr();
+      sendJson(res, 200, { ok: true, state: nativeAsrInstallState });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/install-native-asr-status") {
+      sendJson(res, 200, { ok: true, state: nativeAsrInstallState });
       return;
     }
 
