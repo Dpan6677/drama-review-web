@@ -552,3 +552,133 @@ export function createAnnotatorController({
 
   return { open };
 }
+
+/* ---------------- Persistent Clip Subtitle Cache (IndexedDB, version-independent) ---------------- */
+const SUB_CACHE_IDB_NAME = "drama_cloud_subtitle_cache_db";
+const SUB_CACHE_STORE = "clip_cues";
+const subCacheMemFallback = new Map();
+let subCacheDbPromise = null;
+
+function openSubCacheDb() {
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  if (subCacheDbPromise) return subCacheDbPromise;
+  subCacheDbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(SUB_CACHE_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(SUB_CACHE_STORE)) {
+          db.createObjectStore(SUB_CACHE_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return subCacheDbPromise;
+}
+
+export function buildClipFileFingerprint(file) {
+  if (!file || !file.name) return "";
+  const size = Number(file.size) || 0;
+  const lm = Number(file.lastModified) || 0;
+  return `${file.name}::${size}::${lm}`;
+}
+
+export async function saveClipSubtitleCache(fingerprint, record) {
+  if (!fingerprint || !record || typeof record !== "object") return false;
+  const payload = {
+    fingerprint: String(fingerprint),
+    sourceLang: String(record.sourceLang || "auto"),
+    targetLang: String(record.targetLang || "zh-CN"),
+    model: String(record.model || ""),
+    scriptKey: String(record.scriptKey || ""),
+    durationSec: Number(record.durationSec) || 0,
+    rawCues: Array.isArray(record.rawCues) ? record.rawCues : [],
+    cues: Array.isArray(record.cues) ? record.cues : [],
+    channel: String(record.channel || ""),
+    savedAt: Number(record.savedAt) || Date.now()
+  };
+  subCacheMemFallback.set(fingerprint, payload);
+  const db = await openSubCacheDb();
+  if (!db) return true;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(SUB_CACHE_STORE, "readwrite");
+      tx.objectStore(SUB_CACHE_STORE).put(payload, fingerprint);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(true);
+    } catch {
+      resolve(true);
+    }
+  });
+}
+
+export async function loadClipSubtitleCache(fingerprint) {
+  if (!fingerprint) return null;
+  if (subCacheMemFallback.has(fingerprint)) return subCacheMemFallback.get(fingerprint) || null;
+  const db = await openSubCacheDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(SUB_CACHE_STORE, "readonly");
+      const req = tx.objectStore(SUB_CACHE_STORE).get(fingerprint);
+      req.onsuccess = () => {
+        const val = req.result && typeof req.result === "object" ? req.result : null;
+        if (val) subCacheMemFallback.set(fingerprint, val);
+        resolve(val);
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function deleteClipSubtitleCache(fingerprint) {
+  if (!fingerprint) return;
+  subCacheMemFallback.delete(fingerprint);
+  const db = await openSubCacheDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(SUB_CACHE_STORE, "readwrite");
+      tx.objectStore(SUB_CACHE_STORE).delete(fingerprint);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export function selectReusableClipCache(cached, { targetLang = "", scriptKey = "" } = {}) {
+  if (!cached || typeof cached !== "object") return { mode: "miss" };
+  const cues = Array.isArray(cached.cues) ? cached.cues : [];
+  const rawCues = Array.isArray(cached.rawCues) ? cached.rawCues : [];
+  const normTarget = String(targetLang || "");
+  const normScript = String(scriptKey || "");
+  const sameTarget = String(cached.targetLang || "") === normTarget;
+  const sameScript = String(cached.scriptKey || "") === normScript;
+
+  if (sameTarget && sameScript && cues.length > 0) {
+    return {
+      mode: "exact",
+      cues,
+      rawCues,
+      durationSec: Number(cached.durationSec) || 0,
+      channel: String(cached.channel || ""),
+      scriptKey: normScript
+    };
+  }
+  if (rawCues.length > 0) {
+    return {
+      mode: "reuse_asr",
+      rawCues,
+      durationSec: Number(cached.durationSec) || 0
+    };
+  }
+  return { mode: "miss" };
+}

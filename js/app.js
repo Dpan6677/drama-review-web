@@ -1,5 +1,5 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=49";
-import { pickNextTranslationTask } from "./translation-queue.js?v=49";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=50";
+import { pickNextTranslationTask } from "./translation-queue.js?v=50";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -7,7 +7,7 @@ import {
   extractEpisodeNumber,
   detectScriptEpisodeByCues,
   createDramaScriptStore
-} from "./script-matcher.js?v=49";
+} from "./script-matcher.js?v=50";
 import {
   translateLines,
   getLastTranslateStats,
@@ -19,18 +19,23 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=49";
-import { createTetrisModalController } from "./tetris-game.js?v=49";
-import { createDeliveryShotController } from "./delivery-shot.js?v=49";
+} from "./translator.js?v=50";
+import { createTetrisModalController } from "./tetris-game.js?v=50";
+import { createDeliveryShotController } from "./delivery-shot.js?v=50";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
   deleteSnapshotDataUrl,
   captureVideoFrameDataUrl,
   openIllustratedPdfExport,
-  createAnnotatorController
-} from "./review-snapshot.js?v=49";
-import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=49";
+  createAnnotatorController,
+  buildClipFileFingerprint,
+  saveClipSubtitleCache,
+  loadClipSubtitleCache,
+  deleteClipSubtitleCache,
+  selectReusableClipCache
+} from "./review-snapshot.js?v=50";
+import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=50";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -40,7 +45,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=49";
+} from "./folder-parser.js?v=50";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -56,7 +61,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=49";
+} from "./jianying-browser-exporter.js?v=50";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -912,7 +917,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=49", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=50", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1069,6 +1074,69 @@ function hasReadableTargetText(tr, orig, targetLang) {
   return !isSuspiciousTranslation(orig, t, targetLang);
 }
 
+function getClipScriptCacheKey(ep, clip) {
+  const sc = state.bilingualScript;
+  if (!sc) return "";
+  const epObj = getScriptEpisodeObj(ep, clip);
+  const epKey = epObj ? String(epObj.epNum ?? "") : "";
+  return `${sc.title || ""}::${epKey}`;
+}
+
+async function hydrateDramaSubtitleCache(episodes) {
+  if (!Array.isArray(episodes) || episodes.length === 0) return { exact: 0, asr: 0 };
+  const targetDramaId = state.activeDramaId;
+  const targetLang = el.selTargetLang?.value || "zh-CN";
+  let restoredExact = 0;
+  let restoredAsr = 0;
+
+  for (const ep of episodes) {
+    if (!ep || !Array.isArray(ep.clips)) continue;
+    for (const clip of ep.clips) {
+      if (state.activeDramaId !== targetDramaId) return { exact: restoredExact, asr: restoredAsr };
+      if (!clip || !clip.file || clip.subFile || clip.status === "working" || clip.status === "done" || clip._bypassDiskCache) {
+        continue;
+      }
+      const fp = buildClipFileFingerprint(clip.file);
+      if (!fp) continue;
+      const cached = await loadClipSubtitleCache(fp);
+      if (!cached) continue;
+      const scriptKey = getClipScriptCacheKey(ep, clip);
+      const hit = selectReusableClipCache(cached, { targetLang, scriptKey });
+      if (hit.mode === "exact") {
+        clip.cues = hit.cues;
+        clip._cachedRawCues = hit.rawCues.length > 0 ? hit.rawCues : null;
+        if (hit.durationSec > 0 && !clip.duration) clip.duration = hit.durationSec;
+        if (hit.durationSec > 0 && !clip.audioDuration) clip.audioDuration = hit.durationSec;
+        const epObj = getScriptEpisodeObj(ep, clip);
+        clip._scriptEpKey = epObj ? String(epObj.epNum) : "";
+        clip.lastChannel = hit.channel || "";
+        clip.status = "done";
+        clip.error = "";
+        restoredExact++;
+      } else if (hit.mode === "reuse_asr") {
+        clip._cachedRawCues = hit.rawCues;
+        if (hit.durationSec > 0 && !clip.duration) clip.duration = hit.durationSec;
+        if (hit.durationSec > 0 && !clip.audioDuration) clip.audioDuration = hit.durationSec;
+        restoredAsr++;
+      }
+    }
+  }
+
+  if (state.activeDramaId === targetDramaId && (restoredExact > 0 || restoredAsr > 0)) {
+    renderEpisodeFolders();
+    renderClipStrip();
+    renderSubRail();
+    updateTimelineStrip();
+    updateSubtitleOverlay();
+    updateEpisodeProgressLabel(getActiveEpisode());
+    const parts = [];
+    if (restoredExact > 0) parts.push(`直接恢复 ${restoredExact} 段字幕`);
+    if (restoredAsr > 0) parts.push(`复用 ${restoredAsr} 段识别结果`);
+    showToast(`💾 已从本地永久缓存${parts.join("、")}（免重复识别）`, 3200);
+  }
+  return { exact: restoredExact, asr: restoredAsr };
+}
+
 async function processClip(
   ep,
   clip,
@@ -1096,11 +1164,41 @@ async function processClip(
     const targetLang = el.selTargetLang.value || "zh-CN";
     const model = el.selModel.value;
     const mirror = el.chkMirror.checked;
+    const bypassDiskCache = Boolean(clip._bypassDiskCache);
+    clip._bypassDiskCache = false;
+    const clipFingerprint = !clip.subFile && clip.file ? buildClipFileFingerprint(clip.file) : "";
+    const scriptCacheKeyAtStart = getClipScriptCacheKey(ep, clip);
 
     let rawCues = [];
 
+    if (!retranslateOnly && !bypassDiskCache && clipFingerprint) {
+      const cached = await loadClipSubtitleCache(clipFingerprint);
+      const hit = selectReusableClipCache(cached, { targetLang, scriptKey: scriptCacheKeyAtStart });
+      if (hit.mode === "exact") {
+        clip.cues = hit.cues;
+        clip._cachedRawCues = hit.rawCues.length > 0 ? hit.rawCues : null;
+        if (hit.durationSec > 0 && !clip.duration) clip.duration = hit.durationSec;
+        if (hit.durationSec > 0 && !clip.audioDuration) clip.audioDuration = hit.durationSec;
+        const epObj = getScriptEpisodeObj(ep, clip);
+        clip._scriptEpKey = epObj ? String(epObj.epNum) : "";
+        clip.lastChannel = hit.channel || "";
+        clip.status = "done";
+        clip.error = "";
+        if (state.activeEpisodeId === ep.id && clip.lastChannel) {
+          renderChannelBadge(clip.lastChannel);
+        }
+        return { preempted: false };
+      } else if (hit.mode === "reuse_asr") {
+        rawCues = hit.rawCues;
+        if (hit.durationSec > 0 && !clip.duration) clip.duration = hit.durationSec;
+        if (hit.durationSec > 0 && !clip.audioDuration) clip.audioDuration = hit.durationSec;
+      }
+    }
+
     if (retranslateOnly && Array.isArray(clip.cues) && clip.cues.length > 0) {
       rawCues = clip.cues.map((c) => ({ start: c.start, end: c.end, text: c.orig }));
+    } else if (rawCues.length > 0) {
+      // Reused ASR cues from persistent disk cache
     } else if (clip.subFile) {
       if (isPreempted()) {
         clip.status = "idle";
@@ -1302,6 +1400,21 @@ async function processClip(
     });
     clip.status = "done";
     clip.lastChannel = stats.activeChannel || "";
+    if (clipFingerprint && clip.cues.length > 0) {
+      const savedScriptKey = getClipScriptCacheKey(ep, clip);
+      void saveClipSubtitleCache(clipFingerprint, {
+        fingerprint: clipFingerprint,
+        sourceLang,
+        targetLang,
+        model,
+        scriptKey: savedScriptKey,
+        durationSec: clip.audioDuration || clip.duration || 0,
+        rawCues,
+        cues: clip.cues,
+        channel: clip.lastChannel,
+        savedAt: Date.now()
+      });
+    }
     if (state.activeEpisodeId === ep.id && clip.lastChannel) {
       renderChannelBadge(clip.lastChannel);
     }
@@ -1585,6 +1698,10 @@ async function retranslateSingleClip(ep, clip) {
   const targetLang = el.selTargetLang.value || "zh-CN";
   clearCachedLines((clip.cues || []).map((c) => c.orig), targetLang);
   resetChannelHealth();
+  if (clip.file) {
+    void deleteClipSubtitleCache(buildClipFileFingerprint(clip.file));
+  }
+  clip._bypassDiskCache = true;
 
   clip._cachedRawCues = null;
   clip.cues = [];
@@ -2186,6 +2303,7 @@ async function switchToDrama(dramaId, targetEpisodeName = "", { autoTranslate = 
   state.healthReport = savedHealth?.report || null;
   state.healthIgnoredEps = savedHealth?.ignoredEps || new Set();
   loadScriptForDrama(next.name);
+  await hydrateDramaSubtitleCache(state.episodeFolders);
 
   renderDramaBar();
   renderEpisodeFolders();
@@ -5085,7 +5203,13 @@ function bindEvents() {
   el.selLang.addEventListener("change", () => {
     savePrefs();
     const ep = getActiveEpisode();
-    if (ep) startEpisodePipeline(ep, { retranslateOnly: false, forceReset: true });
+    if (ep) {
+      for (const c of ep.clips || []) {
+        if (c.file) void deleteClipSubtitleCache(buildClipFileFingerprint(c.file));
+        c._bypassDiskCache = true;
+      }
+      startEpisodePipeline(ep, { retranslateOnly: false, forceReset: true });
+    }
   });
   el.selModel.addEventListener("change", async () => {
     if (el.selModel.value === "local-whisper-cpp") {
@@ -5096,7 +5220,13 @@ function bindEvents() {
     }
     savePrefs();
     const ep = getActiveEpisode();
-    if (ep) startEpisodePipeline(ep, { retranslateOnly: false, forceReset: true });
+    if (ep) {
+      for (const c of ep.clips || []) {
+        if (c.file) void deleteClipSubtitleCache(buildClipFileFingerprint(c.file));
+        c._bypassDiskCache = true;
+      }
+      startEpisodePipeline(ep, { retranslateOnly: false, forceReset: true });
+    }
   });
 
   if (el.btnNativeAsrModal) {
@@ -5415,6 +5545,10 @@ function bindEvents() {
     const targetLang = el.selTargetLang.value || "zh-CN";
     const allLines = ep.clips.flatMap((c) => (c.cues || []).map((cue) => cue.orig));
     clearCachedLines(allLines, targetLang);
+    for (const c of ep.clips || []) {
+      if (c.file) void deleteClipSubtitleCache(buildClipFileFingerprint(c.file));
+      c._bypassDiskCache = true;
+    }
     showToast(`⚡ 优先重译「${ep.name}」（已暂停其他集翻译，完成后自动顺延后续）...`, 3200);
     queueEpisodeRetranslate(ep, { retranslateOnly: false, forceReset: true, setAnchor: true });
   });
@@ -6018,59 +6152,87 @@ function bindEvents() {
     el.btnStartHealthScan.addEventListener("click", startDramaHealthScan);
   }
 
-  window.addEventListener("keydown", (e) => {
+  const shouldIgnorePlayerHotkey = (e) => {
     if (
       (el.tetrisModal && el.tetrisModal.classList.contains("show")) ||
       (el.annotateModal && el.annotateModal.classList.contains("show"))
     ) {
-      return;
+      return true;
     }
-    const tag = (e.target && e.target.tagName) || "";
-    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    if (e.key === " ") {
-      if (el.player.src) {
+    const target = e.target;
+    if (target && target.isContentEditable) return true;
+    const tag = (target && target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    return false;
+  };
+
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (shouldIgnorePlayerHotkey(e)) return;
+      const isSpace = e.code === "Space" || e.key === " ";
+      if (isSpace) {
+        if (el.player.src) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.repeat) return;
+          if (el.player.paused) el.player.play().catch(() => {});
+          else el.player.pause();
+        }
+      } else if (e.key === "ArrowLeft" && el.player.src) {
         e.preventDefault();
-        if (el.player.paused) el.player.play().catch(() => {});
-        else el.player.pause();
+        e.stopPropagation();
+        el.player.currentTime = Math.max(0, (el.player.currentTime || 0) - 3);
+      } else if (e.key === "ArrowRight" && el.player.src) {
+        e.preventDefault();
+        e.stopPropagation();
+        el.player.currentTime = Math.min(el.player.duration || 99999, (el.player.currentTime || 0) + 3);
+      } else if (e.key === "," && el.player.src) {
+        e.preventDefault();
+        stepVideoFrame(-1);
+      } else if (e.key === "." && el.player.src) {
+        e.preventDefault();
+        stepVideoFrame(1);
+      } else if (e.key === "l" || e.key === "L") {
+        e.preventDefault();
+        toggleLoop3s();
+      } else if (e.key === "c" || e.key === "C") {
+        e.preventDefault();
+        if (el.selSubMode.value === "off") {
+          el.selSubMode.value = state.prevSubMode || "zh";
+        } else {
+          state.prevSubMode = el.selSubMode.value || "zh";
+          el.selSubMode.value = "off";
+        }
+        savePrefs();
+        state.lastSubKey = "";
+        updateSubtitleOverlay();
+        showToast(el.selSubMode.value === "off" ? "已隐藏字幕（按 C 恢复）" : "已显示字幕", 1400);
+      } else if (e.key === "m" || e.key === "M") {
+        e.preventDefault();
+        enterQuickMark();
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        enterQuickRedo();
+      } else if (e.key === "b" || e.key === "B") {
+        e.preventDefault();
+        setReviewMode(state.reviewMode === "note" ? "redo" : "note", true);
       }
-    } else if (e.key === "ArrowLeft" && el.player.src) {
-      e.preventDefault();
-      el.player.currentTime = Math.max(0, (el.player.currentTime || 0) - 3);
-    } else if (e.key === "ArrowRight" && el.player.src) {
-      e.preventDefault();
-      el.player.currentTime = Math.min(el.player.duration || 99999, (el.player.currentTime || 0) + 3);
-    } else if (e.key === "," && el.player.src) {
-      e.preventDefault();
-      stepVideoFrame(-1);
-    } else if (e.key === "." && el.player.src) {
-      e.preventDefault();
-      stepVideoFrame(1);
-    } else if (e.key === "l" || e.key === "L") {
-      e.preventDefault();
-      toggleLoop3s();
-    } else if (e.key === "c" || e.key === "C") {
-      e.preventDefault();
-      if (el.selSubMode.value === "off") {
-        el.selSubMode.value = state.prevSubMode || "zh";
-      } else {
-        state.prevSubMode = el.selSubMode.value || "zh";
-        el.selSubMode.value = "off";
+    },
+    true
+  );
+
+  window.addEventListener(
+    "keyup",
+    (e) => {
+      if (shouldIgnorePlayerHotkey(e)) return;
+      if ((e.code === "Space" || e.key === " ") && el.player.src) {
+        e.preventDefault();
+        e.stopPropagation();
       }
-      savePrefs();
-      state.lastSubKey = "";
-      updateSubtitleOverlay();
-      showToast(el.selSubMode.value === "off" ? "已隐藏字幕（按 C 恢复）" : "已显示字幕", 1400);
-    } else if (e.key === "m" || e.key === "M") {
-      e.preventDefault();
-      enterQuickMark();
-    } else if (e.key === "r" || e.key === "R") {
-      e.preventDefault();
-      enterQuickRedo();
-    } else if (e.key === "b" || e.key === "B") {
-      e.preventDefault();
-      setReviewMode(state.reviewMode === "note" ? "redo" : "note", true);
-    }
-  });
+    },
+    true
+  );
 }
 
 /* ---------------- Full-Drama Health Check & Inline Card ---------------- */
