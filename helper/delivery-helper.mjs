@@ -8,7 +8,7 @@ import { spawn, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.PORT || 18765);
+const PORT = Number(process.env.PORT || 18768);
 const HOST = "127.0.0.1";
 const JY_SCRIPT = path.join(__dirname, "jianying-capture.ps1");
 const NATIVE_ASR_STAGE_DIR = path.join(
@@ -1135,10 +1135,23 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+server.on("error", (err) => {
+  if (err && err.code === "EADDRINUSE") {
+    console.log("========================================");
+    console.log(`  ✅ 本地助手（127.0.0.1:${PORT}）已在运行中，无需重复启动！`);
+    console.log("  直接回到审片台使用「📸 交付截图」或「⚡ 本地极速」识别即可。");
+    console.log("========================================");
+    process.exit(0);
+  }
+  console.error("[helper] 服务启动失败:", err?.message || err);
+  process.exit(1);
+});
+
 server.listen(PORT, HOST, () => {
   console.log("========================================");
-  console.log("  短剧交付截图本地助手 已启动");
+  console.log("  短剧本地加速与交付截图助手 已启动");
   console.log(`  监听地址: http://${HOST}:${PORT}`);
-  console.log("  请保持本窗口开启，回到审片台点击「📸 交付截图」即可！");
+  console.log("  支持功能: 📸 交付截图 · ⚡ 本地极速语音识别 (whisper.cpp)");
+  console.log("  请保持本窗口开启（可最小化），回到审片台即可使用！");
   console.log("========================================");
 });

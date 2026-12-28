@@ -1,5 +1,5 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=44";
-import { pickNextTranslationTask } from "./translation-queue.js?v=44";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=45";
+import { pickNextTranslationTask } from "./translation-queue.js?v=45";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -7,7 +7,7 @@ import {
   extractEpisodeNumber,
   detectScriptEpisodeByCues,
   createDramaScriptStore
-} from "./script-matcher.js?v=44";
+} from "./script-matcher.js?v=45";
 import {
   translateLines,
   getLastTranslateStats,
@@ -19,9 +19,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=44";
-import { createTetrisModalController } from "./tetris-game.js?v=44";
-import { createDeliveryShotController } from "./delivery-shot.js?v=44";
+} from "./translator.js?v=45";
+import { createTetrisModalController } from "./tetris-game.js?v=45";
+import { createDeliveryShotController } from "./delivery-shot.js?v=45";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
@@ -29,8 +29,8 @@ import {
   captureVideoFrameDataUrl,
   openIllustratedPdfExport,
   createAnnotatorController
-} from "./review-snapshot.js?v=44";
-import { runDramaHealthScan } from "./drama-health-check.js?v=44";
+} from "./review-snapshot.js?v=45";
+import { runDramaHealthScan } from "./drama-health-check.js?v=45";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -40,7 +40,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=44";
+} from "./folder-parser.js?v=45";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -56,7 +56,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=44";
+} from "./jianying-browser-exporter.js?v=45";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -897,7 +897,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=44", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=45", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1133,7 +1133,7 @@ async function processClip(
         }
         try {
           const wavBytes = encodePcm16Wav(samples, 16000);
-          const asrUrl = `http://127.0.0.1:18765/api/asr?lang=${encodeURIComponent(sourceLang)}`;
+          const asrUrl = `http://127.0.0.1:18768/api/asr?lang=${encodeURIComponent(sourceLang)}`;
           const resp = await fetch(asrUrl, {
             method: "POST",
             headers: { "Content-Type": "audio/wav" },
@@ -3422,7 +3422,7 @@ async function probeLocalNativeAsr() {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 1600);
-    const res = await fetch("http://127.0.0.1:18765/health", { signal: ctrl.signal });
+    const res = await fetch("http://127.0.0.1:18768/health", { signal: ctrl.signal });
     clearTimeout(timer);
     if (!res.ok) return;
     const data = await res.json();
@@ -5534,6 +5534,7 @@ function bindEvents() {
   }
 
   window.addEventListener("focus", () => {
+    probeLocalNativeAsr();
     const d = getActiveDrama();
     if (d) syncDramaFromDirectoryHandle(d, { silent: true, interactive: false });
   });

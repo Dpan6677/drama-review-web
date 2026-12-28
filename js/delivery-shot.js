@@ -1,5 +1,5 @@
 const DELIVERY_CONFIG_KEY = "drama_cloud_delivery_shot_v1";
-const HELPER_BASE = "http://127.0.0.1:18765";
+const HELPER_BASE = "http://127.0.0.1:18768";
 const MIN_HELPER_VERSION = "1.2.0";
 
 function isHelperOutdated(ver) {
