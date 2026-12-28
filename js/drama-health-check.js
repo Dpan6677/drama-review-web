@@ -1,4 +1,4 @@
-import { extractEpisodeNumber } from "./script-matcher.js?v=47";
+import { extractEpisodeNumber } from "./script-matcher.js?v=48";
 
 export function analyzeEpisodeNumbers(episodeNames = []) {
   const counts = new Map();
@@ -238,4 +238,48 @@ export async function runDramaHealthScan(
   }
 
   return evaluateDramaHealth(metrics, { minDurationSec });
+}
+
+export function buildEpisodeHealthCardModel(report, ep, ignoredSet = new Set()) {
+  if (!ep) return { visible: false, state: "none" };
+  if (!report || !Array.isArray(report.episodes)) {
+    return { visible: true, state: "unscanned", epName: ep.name, issues: [], activeIssues: [] };
+  }
+  const hit =
+    report.episodes.find((h) => h.epId === ep.id) ||
+    report.episodes.find((h) => h.name === ep.name) ||
+    null;
+  if (!hit) {
+    return {
+      visible: true,
+      state: "missing_in_report",
+      epName: ep.name,
+      issues: [],
+      activeIssues: [],
+      missingEps: report.missingEps || []
+    };
+  }
+  const issues = Array.isArray(hit.issues) ? hit.issues : [];
+  const ignored = Boolean(ignoredSet && typeof ignoredSet.has === "function" && ignoredSet.has(ep.name));
+  const activeIssues = ignored ? [] : issues;
+  const resolutionText = Array.from(new Set(hit.resolutions || [])).join(" / ") || "-";
+  const noteFillText =
+    activeIssues.length > 0 ? `质检异常：${activeIssues.map((it) => it.label).join("、")}` : "";
+
+  return {
+    visible: true,
+    state: issues.length === 0 ? "ok" : ignored ? "ignored" : "warn",
+    epId: hit.epId,
+    epName: ep.name,
+    clipCount: hit.clipCount || 0,
+    durationSec: Math.round(hit.totalDurationSec || 0),
+    resolutionText,
+    tailBlackFrame: Boolean(hit.tailBlackFrame),
+    tailLuma: hit.tailLuma,
+    issues,
+    activeIssues,
+    ignored,
+    missingEps: report.missingEps || [],
+    noteFillText
+  };
 }

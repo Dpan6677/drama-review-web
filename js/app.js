@@ -1,5 +1,5 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=47";
-import { pickNextTranslationTask } from "./translation-queue.js?v=47";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=48";
+import { pickNextTranslationTask } from "./translation-queue.js?v=48";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -7,7 +7,7 @@ import {
   extractEpisodeNumber,
   detectScriptEpisodeByCues,
   createDramaScriptStore
-} from "./script-matcher.js?v=47";
+} from "./script-matcher.js?v=48";
 import {
   translateLines,
   getLastTranslateStats,
@@ -19,9 +19,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=47";
-import { createTetrisModalController } from "./tetris-game.js?v=47";
-import { createDeliveryShotController } from "./delivery-shot.js?v=47";
+} from "./translator.js?v=48";
+import { createTetrisModalController } from "./tetris-game.js?v=48";
+import { createDeliveryShotController } from "./delivery-shot.js?v=48";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
@@ -29,8 +29,8 @@ import {
   captureVideoFrameDataUrl,
   openIllustratedPdfExport,
   createAnnotatorController
-} from "./review-snapshot.js?v=47";
-import { runDramaHealthScan } from "./drama-health-check.js?v=47";
+} from "./review-snapshot.js?v=48";
+import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=48";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -40,7 +40,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=47";
+} from "./folder-parser.js?v=48";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -56,7 +56,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=47";
+} from "./jianying-browser-exporter.js?v=48";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -212,6 +212,7 @@ const el = {
   badgeRedoCount: $("badgeRedoCount"),
   panelNoteMode: $("panelNoteMode"),
   panelRedoMode: $("panelRedoMode"),
+  epHealthCard: $("epHealthCard"),
 
   notesTitle: $("notesTitle"),
   btnNotesScope: $("btnNotesScope"),
@@ -441,6 +442,9 @@ const state = {
   draftRedoSnapDataUrl: "",
   healthReport: null,
   healthIgnoredEps: new Set(),
+  healthByDrama: new Map(),
+  healthScanning: false,
+  healthScanStatusText: "",
   healthAbortCtrl: null,
   healthTab: "overview",
   nativeAsrInfo: { ready: false, modelName: "" }
@@ -908,7 +912,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=47", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=48", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -2100,6 +2104,8 @@ function resetStageToEmpty() {
   state.activeEpisodeId = "";
   state.activeClipIndex = -1;
   state.blobUrls = new Map();
+  state.healthReport = null;
+  state.healthIgnoredEps = new Set();
   loadScriptForDrama("");
   if (el.emptyTitle) el.emptyTitle.textContent = DEFAULT_EMPTY_TITLE;
   if (el.emptyDesc) el.emptyDesc.innerHTML = DEFAULT_EMPTY_DESC;
@@ -2113,6 +2119,7 @@ function resetStageToEmpty() {
   renderSubRail();
   renderNotes();
   renderRedos();
+  renderCurrentEpisodeHealthCard();
   updateTimelineStrip();
   updateHistoryUI();
 }
@@ -2175,12 +2182,16 @@ async function switchToDrama(dramaId, targetEpisodeName = "", { autoTranslate = 
   state.activeEpisodeId = next.activeEpisodeId || "";
   state.activeClipIndex = typeof next.activeClipIndex === "number" ? next.activeClipIndex : -1;
   state.blobUrls = next.blobUrls;
+  const savedHealth = state.healthByDrama.get(next.name);
+  state.healthReport = savedHealth?.report || null;
+  state.healthIgnoredEps = savedHealth?.ignoredEps || new Set();
   loadScriptForDrama(next.name);
 
   renderDramaBar();
   renderEpisodeFolders();
   renderNotes();
   renderRedos();
+  renderCurrentEpisodeHealthCard();
   renderClipStrip();
   renderSubRail();
   updateTimelineStrip();
@@ -2646,6 +2657,7 @@ async function loadAndPlayEpisode(ep, startClipIdx = 0, startSeekSec = 0, { auto
   renderEpisodeFolders();
   renderClipStrip();
   renderSubRail();
+  renderCurrentEpisodeHealthCard();
   if (state.notesOnlyCurrent) renderNotes();
   if (state.redosOnlyCurrent) renderRedos();
   saveDramaToHistory();
@@ -5980,106 +5992,304 @@ function bindEvents() {
     });
   }
 
-  // Full-Drama Health Check & Cover Wall
-  const setHealthTab = (tab) => {
-    state.healthTab = tab;
-    if (el.btnHealthTabOverview) el.btnHealthTabOverview.classList.toggle("btn-active", tab === "overview");
-    if (el.btnHealthTabCovers) el.btnHealthTabCovers.classList.toggle("btn-active", tab === "covers");
-    if (el.healthOverviewPane) el.healthOverviewPane.style.display = tab === "overview" ? "block" : "none";
-    if (el.healthCoverWallPane) el.healthCoverWallPane.style.display = tab === "covers" ? "grid" : "none";
-  };
+/* ---------------- Full-Drama Health Check & Inline Card ---------------- */
+function saveCurrentDramaHealthState() {
+  if (!state.rootName) return;
+  state.healthByDrama.set(state.rootName, {
+    report: state.healthReport,
+    ignoredEps: state.healthIgnoredEps
+  });
+}
 
-  const renderHealthReport = () => {
-    const rep = state.healthReport;
-    if (!el.healthSummaryChips || !el.healthTableBody || !el.healthCoverWallPane) return;
-    if (!rep) {
-      el.healthSummaryChips.innerHTML = "";
-      el.healthTableBody.innerHTML = "";
-      el.healthCoverWallPane.innerHTML = "";
-      return;
-    }
-    const chips = [];
-    chips.push(`<span class="health-chip">共 ${rep.summary.totalEps} 集</span>`);
-    if (rep.majorityRes) chips.push(`<span class="health-chip">主流分辨率：${escapeHtml(rep.majorityRes)}</span>`);
-    chips.push(
-      rep.missingEps.length > 0
-        ? `<span class="health-chip is-err">漏集：第 ${rep.missingEps.slice(0, 12).join("、")} 集</span>`
-        : `<span class="health-chip is-ok">✓ 无漏集</span>`
-    );
-    if (rep.duplicateEps.length > 0) {
-      chips.push(`<span class="health-chip is-warn">重集：第 ${rep.duplicateEps.join("、")} 集</span>`);
-    }
-    const activeIssueEps = rep.episodes.filter(
-      (e) => e.issues.length > 0 && !state.healthIgnoredEps.has(e.name)
-    ).length;
-    chips.push(
-      activeIssueEps > 0
-        ? `<span class="health-chip is-err">异常集：${activeIssueEps} 集</span>`
-        : `<span class="health-chip is-ok">✓ 全部正常</span>`
-    );
-    el.healthSummaryChips.innerHTML = chips.join("");
+function setHealthTab(tab) {
+  state.healthTab = tab;
+  if (el.btnHealthTabOverview) el.btnHealthTabOverview.classList.toggle("btn-active", tab === "overview");
+  if (el.btnHealthTabCovers) el.btnHealthTabCovers.classList.toggle("btn-active", tab === "covers");
+  if (el.healthOverviewPane) el.healthOverviewPane.style.display = tab === "overview" ? "block" : "none";
+  if (el.healthCoverWallPane) el.healthCoverWallPane.style.display = tab === "covers" ? "grid" : "none";
+}
 
+function renderCurrentEpisodeHealthCard() {
+  const card = el.epHealthCard;
+  if (!card) return;
+  const ep = getActiveEpisode();
+  if (!ep) {
+    card.style.display = "none";
+    card.innerHTML = "";
+    return;
+  }
+
+  if (state.healthScanning) {
+    card.style.display = "flex";
+    card.className = "ep-health-card";
+    card.innerHTML = `
+      <div class="ep-health-head">
+        <span class="ep-health-title">🩺 ${escapeHtml(state.healthScanStatusText || "正在全集体检...")}</span>
+        <button type="button" class="btn btn-xs btn-red" data-act="stop">⏹ 停止</button>
+      </div>
+    `;
+    const stopBtn = card.querySelector('[data-act="stop"]');
+    if (stopBtn) stopBtn.onclick = () => state.healthAbortCtrl?.abort();
+    return;
+  }
+
+  const m = buildEpisodeHealthCardModel(state.healthReport, ep, state.healthIgnoredEps);
+  if (!m.visible) {
+    card.style.display = "none";
+    card.innerHTML = "";
+    return;
+  }
+  card.style.display = "flex";
+
+  if (m.state === "unscanned") {
+    card.className = "ep-health-card is-unscanned";
+    card.innerHTML = `
+      <div class="ep-health-head">
+        <span class="ep-health-title">🩺 本集质检：尚未体检</span>
+        <div class="ep-health-actions">
+          <button type="button" class="btn btn-xs btn-primary" data-act="scan">🔍 一键全集体检</button>
+          <button type="button" class="btn btn-xs" data-act="open">📊 总览</button>
+        </div>
+      </div>
+    `;
+  } else if (m.state === "missing_in_report") {
+    card.className = "ep-health-card is-unscanned";
+    card.innerHTML = `
+      <div class="ep-health-head">
+        <span class="ep-health-title">🩺 本集未包含在上次体检中</span>
+        <div class="ep-health-actions">
+          <button type="button" class="btn btn-xs btn-primary" data-act="scan">🔄 重检</button>
+          <button type="button" class="btn btn-xs" data-act="open">📊 总览</button>
+        </div>
+      </div>
+    `;
+  } else {
+    card.className = `ep-health-card ${
+      m.state === "ok" ? "is-ok" : m.state === "ignored" ? "is-ignored" : "is-warn"
+    }`;
+    const titleText =
+      m.state === "ok"
+        ? "✅ 本集质检通过"
+        : m.state === "ignored"
+        ? `🔇 已忽略 (${m.issues.length}项)`
+        : `⚠️ 本集质检异常 (${m.activeIssues.length}项)`;
+    const tailTxt = m.tailBlackFrame ? `片尾黑幕(${m.tailLuma})` : "片尾正常";
+    const metaTxt = `${m.durationSec}s · ${m.resolutionText} · ${tailTxt}`;
+    const missTip =
+      m.missingEps && m.missingEps.length > 0
+        ? `<div class="ep-health-meta" style="color:var(--amber-text);">全剧漏集：第 ${m.missingEps.slice(0, 10).join("、")} 集</div>`
+        : "";
+    const pillsHtml =
+      m.issues.length > 0
+        ? `<div class="ep-health-issues">${m.issues
+            .map((it) => {
+              const clickable = it.code === "tail_blackout";
+              return `<span class="health-issue-pill${clickable ? " is-clickable" : ""}" data-code="${escapeHtml(
+                it.code
+              )}" title="${clickable ? "点击跳到本集片尾检查黑幕" : ""}">${escapeHtml(it.label)}${
+                clickable ? " ▸" : ""
+              }</span>`;
+            })
+            .join("")}</div>`
+        : "";
+    card.innerHTML = `
+      <div class="ep-health-head">
+        <span class="ep-health-title">${escapeHtml(titleText)}</span>
+        <span class="ep-health-meta">${escapeHtml(metaTxt)}</span>
+      </div>
+      ${pillsHtml}
+      ${missTip}
+      <div class="ep-health-actions">
+        ${m.noteFillText ? `<button type="button" class="btn btn-xs btn-primary" data-act="fill">➕ 填入批注</button>` : ""}
+        ${m.issues.length > 0 ? `<button type="button" class="btn btn-xs" data-act="ignore">${m.ignored ? "恢复提醒" : "✕ 忽略误报"}</button>` : ""}
+        <button type="button" class="btn btn-xs" data-act="open">📊 总览</button>
+        <button type="button" class="btn btn-xs" data-act="scan">🔄 重检</button>
+      </div>
+    `;
+  }
+
+  const scanBtn = card.querySelector('[data-act="scan"]');
+  if (scanBtn) scanBtn.onclick = () => startDramaHealthScan();
+  const openBtn = card.querySelector('[data-act="open"]');
+  if (openBtn) {
+    openBtn.onclick = () => {
+      if (!el.healthCheckModal) return;
+      renderHealthReport();
+      setHealthTab(state.healthTab || "overview");
+      el.healthCheckModal.classList.add("show");
+    };
+  }
+  const ignoreBtn = card.querySelector('[data-act="ignore"]');
+  if (ignoreBtn) {
+    ignoreBtn.onclick = () => {
+      if (state.healthIgnoredEps.has(ep.name)) state.healthIgnoredEps.delete(ep.name);
+      else state.healthIgnoredEps.add(ep.name);
+      saveCurrentDramaHealthState();
+      renderCurrentEpisodeHealthCard();
+      renderHealthReport();
+      renderEpisodeFolders();
+    };
+  }
+  const fillBtn = card.querySelector('[data-act="fill"]');
+  if (fillBtn && m.noteFillText) {
+    fillBtn.onclick = () => {
+      const targetInput = state.reviewMode === "redo" ? el.redoInput : el.noteInput;
+      if (!targetInput) return;
+      const prev = targetInput.value.trim();
+      targetInput.value = prev ? `${prev}；${m.noteFillText}` : m.noteFillText;
+      targetInput.focus();
+      showToast("已将质检异常填入输入框，按 Enter 保存", 2000);
+    };
+  }
+  const tailPill = card.querySelector('[data-code="tail_blackout"]');
+  if (tailPill) {
+    tailPill.onclick = () => {
+      const lastIdx = Math.max(0, (ep.clips?.length || 1) - 1);
+      const lastDur = ep.clips?.[lastIdx]?.duration || 0;
+      const seekSec = lastDur > 0.6 ? Math.max(0, lastDur - 0.5) : 0;
+      seekToEpisodeClipTime(ep, lastIdx, seekSec, { autoPlay: false });
+      showToast("已跳到本集片尾，可按 , / . 逐帧检查黑幕", 2200);
+    };
+  }
+}
+
+function renderHealthReport() {
+  const rep = state.healthReport;
+  if (!el.healthSummaryChips || !el.healthTableBody || !el.healthCoverWallPane) return;
+  if (!rep) {
+    el.healthSummaryChips.innerHTML = "";
     el.healthTableBody.innerHTML = "";
     el.healthCoverWallPane.innerHTML = "";
-    for (const h of rep.episodes) {
-      const ignored = state.healthIgnoredEps.has(h.name);
-      const resTxt = Array.from(new Set(h.resolutions || [])).join(" / ") || "-";
-      const tailTxt = h.tailBlackFrame ? `⚠️ 黑幕(亮度${h.tailLuma})` : "正常";
-      const issueHtml =
-        h.issues.length > 0
-          ? h.issues.map((it) => `<span class="health-issue-pill">${escapeHtml(it.label)}</span>`).join("")
-          : `<span style="color:var(--green-text); font-weight:600;">✓ 正常</span>`;
-      const tr = document.createElement("tr");
-      if (ignored) tr.className = "is-ignored";
-      tr.innerHTML = `
-        <td><b>${escapeHtml(h.name)}</b></td>
-        <td>${h.clipCount}</td>
-        <td>${Math.round(h.totalDurationSec || 0)}s</td>
-        <td>${escapeHtml(resTxt)}</td>
-        <td>${escapeHtml(tailTxt)}</td>
-        <td>${issueHtml}</td>
-        <td style="white-space:nowrap;">
-          <button type="button" class="btn btn-xs" data-act="jump">定位</button>
-          ${h.issues.length > 0 ? `<button type="button" class="btn btn-xs" data-act="ignore">${ignored ? "恢复" : "✕ 忽略"}</button>` : ""}
-        </td>
-      `;
-      tr.querySelector('[data-act="jump"]').onclick = () => {
-        const ep = state.episodeFolders.find((x) => x.id === h.epId);
-        if (ep) {
-          el.healthCheckModal.classList.remove("show");
-          loadAndPlayEpisode(ep, 0);
-        }
-      };
-      const ignBtn = tr.querySelector('[data-act="ignore"]');
-      if (ignBtn) {
-        ignBtn.onclick = () => {
-          if (state.healthIgnoredEps.has(h.name)) state.healthIgnoredEps.delete(h.name);
-          else state.healthIgnoredEps.add(h.name);
-          renderHealthReport();
-          renderEpisodeFolders();
-        };
-      }
-      el.healthTableBody.appendChild(tr);
+    return;
+  }
+  const chips = [];
+  chips.push(`<span class="health-chip">共 ${rep.summary.totalEps} 集</span>`);
+  if (rep.majorityRes) chips.push(`<span class="health-chip">主流分辨率：${escapeHtml(rep.majorityRes)}</span>`);
+  chips.push(
+    rep.missingEps.length > 0
+      ? `<span class="health-chip is-err">漏集：第 ${rep.missingEps.slice(0, 12).join("、")} 集</span>`
+      : `<span class="health-chip is-ok">✓ 无漏集</span>`
+  );
+  if (rep.duplicateEps.length > 0) {
+    chips.push(`<span class="health-chip is-warn">重集：第 ${rep.duplicateEps.join("、")} 集</span>`);
+  }
+  const activeIssueEps = rep.episodes.filter(
+    (e) => e.issues.length > 0 && !state.healthIgnoredEps.has(e.name)
+  ).length;
+  chips.push(
+    activeIssueEps > 0
+      ? `<span class="health-chip is-err">异常集：${activeIssueEps} 集</span>`
+      : `<span class="health-chip is-ok">✓ 全部正常</span>`
+  );
+  el.healthSummaryChips.innerHTML = chips.join("");
 
-      const cw = document.createElement("div");
-      cw.className = "cover-wall-card" + (h.issues.length > 0 && !ignored ? " has-issue" : "");
-      cw.innerHTML = `
-        ${h.coverDataUrl ? `<img src="${h.coverDataUrl}" alt="${escapeHtml(h.name)}" />` : `<div style="aspect-ratio:9/14; display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:11px;">无画面</div>`}
-        <div class="cover-wall-meta">
-          <span title="${escapeHtml(h.name)}">${escapeHtml(h.name)}</span>
-          <span>${h.issues.length > 0 && !ignored ? "⚠️" : "✓"}</span>
-        </div>
-      `;
-      cw.onclick = () => {
-        const ep = state.episodeFolders.find((x) => x.id === h.epId);
-        if (ep) {
-          el.healthCheckModal.classList.remove("show");
-          loadAndPlayEpisode(ep, 0);
-        }
+  el.healthTableBody.innerHTML = "";
+  el.healthCoverWallPane.innerHTML = "";
+  for (const h of rep.episodes) {
+    const ignored = state.healthIgnoredEps.has(h.name);
+    const resTxt = Array.from(new Set(h.resolutions || [])).join(" / ") || "-";
+    const tailTxt = h.tailBlackFrame ? `⚠️ 黑幕(亮度${h.tailLuma})` : "正常";
+    const issueHtml =
+      h.issues.length > 0
+        ? h.issues.map((it) => `<span class="health-issue-pill">${escapeHtml(it.label)}</span>`).join("")
+        : `<span style="color:var(--green-text); font-weight:600;">✓ 正常</span>`;
+    const tr = document.createElement("tr");
+    if (ignored) tr.className = "is-ignored";
+    tr.innerHTML = `
+      <td><b>${escapeHtml(h.name)}</b></td>
+      <td>${h.clipCount}</td>
+      <td>${Math.round(h.totalDurationSec || 0)}s</td>
+      <td>${escapeHtml(resTxt)}</td>
+      <td>${escapeHtml(tailTxt)}</td>
+      <td>${issueHtml}</td>
+      <td style="white-space:nowrap;">
+        <button type="button" class="btn btn-xs" data-act="jump">定位</button>
+        ${h.issues.length > 0 ? `<button type="button" class="btn btn-xs" data-act="ignore">${ignored ? "恢复" : "✕ 忽略"}</button>` : ""}
+      </td>
+    `;
+    tr.querySelector('[data-act="jump"]').onclick = () => {
+      const ep = state.episodeFolders.find((x) => x.id === h.epId);
+      if (ep) {
+        el.healthCheckModal.classList.remove("show");
+        loadAndPlayEpisode(ep, 0);
+      }
+    };
+    const ignBtn = tr.querySelector('[data-act="ignore"]');
+    if (ignBtn) {
+      ignBtn.onclick = () => {
+        if (state.healthIgnoredEps.has(h.name)) state.healthIgnoredEps.delete(h.name);
+        else state.healthIgnoredEps.add(h.name);
+        saveCurrentDramaHealthState();
+        renderHealthReport();
+        renderCurrentEpisodeHealthCard();
+        renderEpisodeFolders();
       };
-      el.healthCoverWallPane.appendChild(cw);
     }
-  };
+    el.healthTableBody.appendChild(tr);
+
+    const cw = document.createElement("div");
+    cw.className = "cover-wall-card" + (h.issues.length > 0 && !ignored ? " has-issue" : "");
+    cw.innerHTML = `
+      ${h.coverDataUrl ? `<img src="${h.coverDataUrl}" alt="${escapeHtml(h.name)}" />` : `<div style="aspect-ratio:9/14; display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:11px;">无画面</div>`}
+      <div class="cover-wall-meta">
+        <span title="${escapeHtml(h.name)}">${escapeHtml(h.name)}</span>
+        <span>${h.issues.length > 0 && !ignored ? "⚠️" : "✓"}</span>
+      </div>
+    `;
+    cw.onclick = () => {
+      const ep = state.episodeFolders.find((x) => x.id === h.epId);
+      if (ep) {
+        el.healthCheckModal.classList.remove("show");
+        loadAndPlayEpisode(ep, 0);
+      }
+    };
+    el.healthCoverWallPane.appendChild(cw);
+  }
+}
+
+async function startDramaHealthScan() {
+  if (state.episodeFolders.length === 0) {
+    showToast("请先导入剧集文件夹再运行全集质检");
+    return;
+  }
+  if (state.healthScanning) return;
+  const minDur = Math.max(5, Number(el.inpHealthMinDur?.value) || 55);
+  const ctrl = new AbortController();
+  state.healthAbortCtrl = ctrl;
+  state.healthScanning = true;
+  state.healthScanStatusText = "正在初始化体检...";
+  if (el.btnStartHealthScan) el.btnStartHealthScan.disabled = true;
+  if (el.btnStopHealthScan) el.btnStopHealthScan.style.display = "inline-flex";
+  renderCurrentEpisodeHealthCard();
+  try {
+    const rep = await runDramaHealthScan(state.episodeFolders, {
+      minDurationSec: minDur,
+      signal: ctrl.signal,
+      onProgress: (done, total, epName) => {
+        const msg = `正在体检 (${done}/${total})：${epName}...`;
+        state.healthScanStatusText = msg;
+        if (el.healthProgText) el.healthProgText.textContent = msg;
+        renderCurrentEpisodeHealthCard();
+      }
+    });
+    state.healthReport = rep;
+    saveCurrentDramaHealthState();
+    renderHealthReport();
+    renderEpisodeFolders();
+    const doneMsg = ctrl.signal.aborted
+      ? `体检已手动停止（已完成 ${rep.summary.totalEps} 集）`
+      : `体检完成！共 ${rep.summary.totalEps} 集 · 异常 ${rep.summary.issueEpCount} 集 · 漏集 ${rep.summary.missingCount} 集`;
+    if (el.healthProgText) el.healthProgText.textContent = doneMsg;
+    showToast(doneMsg, 3200);
+  } finally {
+    state.healthAbortCtrl = null;
+    state.healthScanning = false;
+    state.healthScanStatusText = "";
+    if (el.btnStartHealthScan) el.btnStartHealthScan.disabled = false;
+    if (el.btnStopHealthScan) el.btnStopHealthScan.style.display = "none";
+    renderCurrentEpisodeHealthCard();
+  }
+}
 
   if (el.btnHealthCheck) {
     el.btnHealthCheck.addEventListener("click", () => {
@@ -6103,40 +6313,7 @@ function bindEvents() {
     });
   }
   if (el.btnStartHealthScan) {
-    el.btnStartHealthScan.addEventListener("click", async () => {
-      if (state.episodeFolders.length === 0) {
-        showToast("请先导入剧集文件夹再运行全集质检");
-        return;
-      }
-      const minDur = Math.max(5, Number(el.inpHealthMinDur?.value) || 55);
-      const ctrl = new AbortController();
-      state.healthAbortCtrl = ctrl;
-      el.btnStartHealthScan.disabled = true;
-      el.btnStopHealthScan.style.display = "inline-flex";
-      try {
-        const rep = await runDramaHealthScan(state.episodeFolders, {
-          minDurationSec: minDur,
-          signal: ctrl.signal,
-          onProgress: (done, total, epName) => {
-            if (el.healthProgText) {
-              el.healthProgText.textContent = `正在体检 (${done}/${total})：${epName}...`;
-            }
-          }
-        });
-        state.healthReport = rep;
-        renderHealthReport();
-        renderEpisodeFolders();
-        if (el.healthProgText) {
-          el.healthProgText.textContent = ctrl.signal.aborted
-            ? `体检已手动停止（已完成 ${rep.summary.totalEps} 集）`
-            : `体检完成！共 ${rep.summary.totalEps} 集 · 异常 ${rep.summary.issueEpCount} 集 · 漏集 ${rep.summary.missingCount} 集`;
-        }
-      } finally {
-        state.healthAbortCtrl = null;
-        el.btnStartHealthScan.disabled = false;
-        el.btnStopHealthScan.style.display = "none";
-      }
-    });
+    el.btnStartHealthScan.addEventListener("click", startDramaHealthScan);
   }
 
   window.addEventListener("keydown", (e) => {
