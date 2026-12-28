@@ -1,12 +1,13 @@
-import { extractAudio16kMono } from "./audio-extractor.js?v=41";
-import { pickNextTranslationTask } from "./translation-queue.js?v=41";
+import { extractAudio16kMono } from "./audio-extractor.js?v=42";
+import { pickNextTranslationTask } from "./translation-queue.js?v=42";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber,
-  detectScriptEpisodeByCues
-} from "./script-matcher.js?v=41";
+  detectScriptEpisodeByCues,
+  createDramaScriptStore
+} from "./script-matcher.js?v=42";
 import {
   translateLines,
   getLastTranslateStats,
@@ -18,9 +19,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=41";
-import { createTetrisModalController } from "./tetris-game.js?v=41";
-import { createDeliveryShotController } from "./delivery-shot.js?v=41";
+} from "./translator.js?v=42";
+import { createTetrisModalController } from "./tetris-game.js?v=42";
+import { createDeliveryShotController } from "./delivery-shot.js?v=42";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -30,7 +31,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=41";
+} from "./folder-parser.js?v=42";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -46,7 +47,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=41";
+} from "./jianying-browser-exporter.js?v=42";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -360,9 +361,10 @@ const state = {
   jyTargetDramaId: "",
   pendingHistoryResumeName: "",
   bilingualScript: null,
-  scriptsByDrama: new Map(),
-  lastImportedScript: null,
-  scriptImportedInSession: false,
+  scriptStore: createDramaScriptStore({
+    storage: typeof window !== "undefined" ? window.localStorage : null,
+    keyPrefix: SCRIPT_KEY_PREFIX
+  }),
   scriptEpOverrides: {}
 };
 
@@ -828,7 +830,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=41", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=42", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1500,80 +1502,39 @@ async function retranslateSingleClip(ep, clip) {
 
 /* ---------------- Bilingual Script Comparison & Missing-Line Audit ---------------- */
 function getScriptStorageKey(dramaName = state.rootName) {
-  const keyName = String(dramaName || "").trim() || "__default";
-  return SCRIPT_KEY_PREFIX + keyName;
+  return state.scriptStore.getStorageKey(dramaName);
 }
 
 function updateScriptButtonUi() {
   if (!el.btnScriptCompare) return;
   const sc = state.bilingualScript;
+  const dramaTag = state.rootName ? `当前剧集：《${state.rootName}》` : "";
   if (sc && sc.totalEpisodes > 0) {
     el.btnScriptCompare.textContent = `📖 剧本(${sc.totalEpisodes}集)`;
     el.btnScriptCompare.classList.add("btn-active");
-    el.btnScriptCompare.title = `已载入《${sc.title}》（${sc.totalEpisodes} 集 / ${sc.totalPairs} 句对照）— 点击查看本集对照与漏句核查`;
+    el.btnScriptCompare.title = `${dramaTag ? `${dramaTag} · ` : ""}已绑定《${sc.title}》（${sc.totalEpisodes} 集 / ${sc.totalPairs} 句对照）— 点击查看本集对照与漏句核查`;
   } else {
     el.btnScriptCompare.textContent = "📖 双语剧本";
     el.btnScriptCompare.classList.remove("btn-active");
     el.btnScriptCompare.title =
-      "导入双语剧本 (.docx / .pdf / .txt) 自动按集对照：人物按剧本念直接采用原版地道中文，念错或漏句自动标黄提醒（纯浏览器本地解析，免费可用）";
+      `${dramaTag ? `${dramaTag}（未导入剧本）· ` : ""}导入双语剧本 (.docx / .pdf / .txt) 仅绑定当前剧集，不同剧集完全独立（纯浏览器本地解析，免费可用）`;
   }
 }
 
 function loadScriptForDrama(dramaName = state.rootName) {
-  const keyName = String(dramaName || "").trim() || "__default";
-  if (state.scriptsByDrama.has(keyName)) {
-    state.bilingualScript = state.scriptsByDrama.get(keyName);
-    updateScriptButtonUi();
-    return;
-  }
-
-  let loaded = null;
-  if (state.scriptImportedInSession && state.lastImportedScript) {
-    loaded = state.lastImportedScript;
-  } else {
-    try {
-      const raw =
-        localStorage.getItem(getScriptStorageKey(dramaName)) ||
-        (dramaName ? localStorage.getItem(getScriptStorageKey("")) : null);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.episodes && parsed.totalEpisodes > 0) {
-          loaded = parsed;
-        }
-      }
-    } catch {
-      loaded = null;
-    }
-
-    // Fallback to in-memory script imported before loading the drama folder (even if localStorage quota is full)
-    if (!loaded && state.lastImportedScript) {
-      loaded = state.lastImportedScript;
-    }
-  }
-
-  state.bilingualScript = loaded;
-  if (loaded) {
-    state.scriptsByDrama.set(keyName, loaded);
-  }
+  state.bilingualScript = state.scriptStore.load(dramaName);
   updateScriptButtonUi();
+  if (el.scriptModal && el.scriptModal.classList.contains("show")) {
+    renderScriptModal();
+  }
 }
 
 function saveScriptForDrama(parsedScript, dramaName = state.rootName) {
-  const keyName = String(dramaName || "").trim() || "__default";
-  state.bilingualScript = parsedScript;
-  state.lastImportedScript = parsedScript;
-  state.scriptImportedInSession = true;
-  state.scriptsByDrama.set(keyName, parsedScript);
-  state.scriptsByDrama.set("__default", parsedScript);
-  try {
-    localStorage.setItem(getScriptStorageKey(dramaName), JSON.stringify(parsedScript));
-    if (dramaName) {
-      localStorage.setItem(getScriptStorageKey(""), JSON.stringify(parsedScript));
-    }
-  } catch {
-    // Ignore localStorage quota overflow; kept safely in state.scriptsByDrama for this session
+  state.scriptStore.save(dramaName, parsedScript);
+  if (String(dramaName || "").trim() === String(state.rootName || "").trim()) {
+    state.bilingualScript = parsedScript;
+    updateScriptButtonUi();
   }
-  updateScriptButtonUi();
 }
 
 function loadScriptEpOverrides() {
@@ -1617,11 +1578,8 @@ function setScriptEpOverride(ep, scriptEpKey, dramaName = state.rootName) {
 
 function clearScriptForCurrentDrama() {
   const keyName = String(state.rootName || "").trim() || "__default";
+  state.scriptStore.clear(state.rootName);
   state.bilingualScript = null;
-  state.lastImportedScript = null;
-  state.scriptImportedInSession = false;
-  state.scriptsByDrama.delete(keyName);
-  state.scriptsByDrama.delete("__default");
   const prefix = `${keyName}::`;
   let clearedAnyOverride = false;
   for (const k of Object.keys(state.scriptEpOverrides || {})) {
@@ -1631,12 +1589,6 @@ function clearScriptForCurrentDrama() {
     }
   }
   if (clearedAnyOverride) saveScriptEpOverrides();
-  try {
-    localStorage.removeItem(getScriptStorageKey(state.rootName));
-    localStorage.removeItem(getScriptStorageKey(""));
-  } catch {
-    // Ignore
-  }
   updateScriptButtonUi();
 }
 
@@ -1711,7 +1663,7 @@ function getScriptPairsForEpisode(ep) {
 
 async function importBilingualScriptFile(
   file,
-  { openModalIfNoEpisode = false, silentNoMatch = false } = {}
+  { openModalIfNoEpisode = false, silentNoMatch = false, targetDramaName } = {}
 ) {
   if (!file) return false;
   try {
@@ -1750,7 +1702,12 @@ async function importBilingualScriptFile(
       return false;
     }
 
-    saveScriptForDrama(parsed, state.rootName);
+    const dramaTarget = targetDramaName !== undefined ? targetDramaName : state.rootName;
+    const isActiveDrama = String(dramaTarget || "").trim() === String(state.rootName || "").trim();
+    saveScriptForDrama(parsed, dramaTarget);
+    if (!isActiveDrama) {
+      return true;
+    }
     renderScriptModal();
 
     const fmtTip = parsed.formatLabel ? ` · 格式：${parsed.formatLabel}` : "";
@@ -1794,15 +1751,16 @@ function renderScriptModal() {
   if (!el.scriptModal || !el.scriptModalList || !el.scriptModalSummary) return;
   const sc = state.bilingualScript;
   const ep = getActiveEpisode();
+  const dramaBadge = state.rootName ? `当前剧集：<b>《${escapeHtml(state.rootName)}》</b><br />` : "";
 
   if (!sc || sc.totalEpisodes === 0) {
     el.scriptModalSummary.innerHTML =
-      "支持导入 <code>.docx</code>、<code>.pdf</code>、<code>.txt</code> 或 <code>.md</code> 中西/中英双语剧本（纯本地解析，不上传）。<br />导入后：视频台词与本集剧本高度吻合时<b>直接采用剧本原版中文</b>（零机翻味）；若 AI 视频念错/乱编，会<b>如实翻译并标黄提醒「⚠️ 偏离」</b>，并列出本集疑似漏念的台词。";
+      `${dramaBadge}支持导入 <code>.docx</code>、<code>.pdf</code>、<code>.txt</code> 或 <code>.md</code> 中西/中英双语剧本（纯本地解析，不上传；每部剧的剧本完全独立保存）。<br />导入后：视频台词与本集剧本高度吻合时<b>直接采用剧本原版中文</b>（零机翻味）；若 AI 视频念错/乱编，会<b>如实翻译并标黄提醒「⚠️ 偏离」</b>，并列出本集疑似漏念的台词。`;
     if (el.scriptBindBar) el.scriptBindBar.style.display = "none";
     el.btnApplyScriptToEp.style.display = "none";
     el.btnClearScript.style.display = "none";
     el.scriptModalList.innerHTML =
-      '<div style="color:var(--muted); text-align:center; padding:18px 8px; font-size:12.5px;">尚未导入双语剧本（也可直接把 .docx / .pdf / .txt 双语剧本拖进网页窗口，或随视频文件夹一起拖入）</div>';
+      `<div style="color:var(--muted); text-align:center; padding:18px 8px; font-size:12.5px;">${state.rootName ? `「${escapeHtml(state.rootName)}」尚未导入双语剧本` : "尚未导入双语剧本"}（也可直接把 .docx / .pdf / .txt 双语剧本拖进网页窗口，或随视频文件夹一起拖入）</div>`;
     return;
   }
 
@@ -1813,7 +1771,7 @@ function renderScriptModal() {
   if (!ep) {
     if (el.scriptBindBar) el.scriptBindBar.style.display = "none";
     const fmtLine = sc.formatLabel ? `<br />自动识别格式：<b>${escapeHtml(sc.formatLabel)}</b>` : "";
-    el.scriptModalSummary.innerHTML = `已载入 <b>《${escapeHtml(sc.title)}》</b>（共 <b>${sc.totalEpisodes} 集</b> · ${sc.totalPairs} 句双语对照）。${fmtLine}<br />请先在右侧点击任意一集开始审片，这里会自动展示当前集的剧本逐句核查。`;
+    el.scriptModalSummary.innerHTML = `${dramaBadge}已载入 <b>《${escapeHtml(sc.title)}》</b>（共 <b>${sc.totalEpisodes} 集</b> · ${sc.totalPairs} 句双语对照）。${fmtLine}<br />请先在右侧点击任意一集开始审片，这里会自动展示当前集的剧本逐句核查。`;
     el.scriptModalList.innerHTML = "";
     return;
   }
@@ -1994,6 +1952,7 @@ function resetStageToEmpty() {
   state.activeEpisodeId = "";
   state.activeClipIndex = -1;
   state.blobUrls = new Map();
+  loadScriptForDrama("");
   if (el.emptyTitle) el.emptyTitle.textContent = DEFAULT_EMPTY_TITLE;
   if (el.emptyDesc) el.emptyDesc.innerHTML = DEFAULT_EMPTY_DESC;
   el.emptyStage.style.display = "flex";
@@ -2361,9 +2320,13 @@ async function pickRootFolder() {
       const dramas = await parseDirectoryHandleMulti(dirHandle);
       const isSingleEp = dramas.length === 1 && dramas[0].episodes.length === 1;
       await addOrUpdateDramas(dramas, { autoPlayFirst: isSingleEp, autoTranslateFirst: isSingleEp });
-      const activeBatch = dramas.find((d) => d.name === state.rootName) || dramas[0];
-      if (activeBatch?.scriptFile) {
-        await importBilingualScriptFile(activeBatch.scriptFile, { silentNoMatch: true });
+      for (const d of dramas) {
+        if (d?.scriptFile) {
+          await importBilingualScriptFile(d.scriptFile, {
+            silentNoMatch: true,
+            targetDramaName: d.name
+          });
+        }
       }
       return;
     } catch (err) {
@@ -4547,10 +4510,21 @@ function bindDragAndDrop() {
       autoPlayFirst: droppedOnPlayer || isSingleEp,
       autoTranslateFirst: droppedOnPlayer || isSingleEp
     });
-    const activeBatch = dramas.find((d) => d.name === state.rootName) || dramas[0];
-    const autoScript = activeBatch?.scriptFile || pickBestScriptFile(scriptFiles);
-    if (autoScript) {
-      await importBilingualScriptFile(autoScript, { silentNoMatch: true });
+    let boundActive = false;
+    for (const d of dramas) {
+      if (d?.scriptFile) {
+        const ok = await importBilingualScriptFile(d.scriptFile, {
+          silentNoMatch: true,
+          targetDramaName: d.name
+        });
+        if (ok && d.name === state.rootName) boundActive = true;
+      }
+    }
+    if (!boundActive && scriptFiles.length > 0) {
+      const autoScript = pickBestScriptFile(scriptFiles);
+      if (autoScript) {
+        await importBilingualScriptFile(autoScript, { silentNoMatch: true });
+      }
     }
   });
 }
@@ -4584,9 +4558,13 @@ function bindEvents() {
         preferredEpisodeName: preferredEp,
         autoTranslateFirst: isSingleEp
       });
-      const activeBatch = dramas.find((d) => d.name === state.rootName) || dramas[0];
-      if (activeBatch?.scriptFile) {
-        await importBilingualScriptFile(activeBatch.scriptFile, { silentNoMatch: true });
+      for (const d of dramas) {
+        if (d?.scriptFile) {
+          await importBilingualScriptFile(d.scriptFile, {
+            silentNoMatch: true,
+            targetDramaName: d.name
+          });
+        }
       }
       el.inputRootFolder.value = "";
     }
@@ -5484,6 +5462,11 @@ function init() {
   bindDragAndDrop();
   bindEvents();
   if (typeof el._updateLlmButtonUi === "function") el._updateLlmButtonUi();
+  try {
+    localStorage.removeItem(`${SCRIPT_KEY_PREFIX}__default`);
+  } catch {
+    // Ignore storage cleanup issues
+  }
   loadScriptEpOverrides();
   loadScriptForDrama(state.rootName || "");
   requestAnimationFrame(tickLoop);

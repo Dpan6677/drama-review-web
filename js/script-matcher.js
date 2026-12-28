@@ -1970,3 +1970,102 @@ export function detectScriptEpisodeByCues(origLines, scriptEpisodes) {
   }
   return null;
 }
+
+/**
+ * Strictly isolated per-drama bilingual script storage.
+ * - Never falls back to a global "__default" key across dramas.
+ * - Allows a single pre-drama script imported on an empty workbench
+ *   to be claimed once by the first loaded drama, then cleared.
+ */
+export function createDramaScriptStore({ storage = null, keyPrefix = "drama_cloud_script_v1_" } = {}) {
+  const byDrama = new Map();
+  let pendingUnassigned = null;
+
+  function normalizeName(dramaName) {
+    return String(dramaName || "").trim();
+  }
+
+  function getStorageKey(dramaName) {
+    const cleanName = normalizeName(dramaName);
+    return cleanName ? `${keyPrefix}${cleanName}` : "";
+  }
+
+  function load(dramaName) {
+    const cleanName = normalizeName(dramaName);
+    if (!cleanName) {
+      return pendingUnassigned;
+    }
+    if (byDrama.has(cleanName)) {
+      return byDrama.get(cleanName);
+    }
+
+    let loaded = null;
+    if (storage && typeof storage.getItem === "function") {
+      try {
+        const raw = storage.getItem(getStorageKey(cleanName));
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.episodes && parsed.totalEpisodes > 0) {
+            loaded = parsed;
+          }
+        }
+      } catch {
+        loaded = null;
+      }
+    }
+
+    if (!loaded && pendingUnassigned) {
+      loaded = pendingUnassigned;
+      pendingUnassigned = null;
+      if (storage && typeof storage.setItem === "function") {
+        try {
+          storage.setItem(getStorageKey(cleanName), JSON.stringify(loaded));
+        } catch {
+          // Ignore quota errors; kept in memory for this drama
+        }
+      }
+    }
+
+    byDrama.set(cleanName, loaded);
+    return loaded;
+  }
+
+  function save(dramaName, parsedScript) {
+    const cleanName = normalizeName(dramaName);
+    if (!cleanName) {
+      pendingUnassigned = parsedScript || null;
+      return;
+    }
+    pendingUnassigned = null;
+    byDrama.set(cleanName, parsedScript || null);
+    if (storage && typeof storage.setItem === "function") {
+      try {
+        if (parsedScript) {
+          storage.setItem(getStorageKey(cleanName), JSON.stringify(parsedScript));
+        } else {
+          storage.removeItem(getStorageKey(cleanName));
+        }
+      } catch {
+        // Ignore quota errors; kept safely in memory for this drama
+      }
+    }
+  }
+
+  function clear(dramaName) {
+    const cleanName = normalizeName(dramaName);
+    if (!cleanName) {
+      pendingUnassigned = null;
+      return;
+    }
+    byDrama.set(cleanName, null);
+    if (storage && typeof storage.removeItem === "function") {
+      try {
+        storage.removeItem(getStorageKey(cleanName));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }
+
+  return { getStorageKey, load, save, clear };
+}
