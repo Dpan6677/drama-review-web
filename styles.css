@@ -1810,21 +1810,47 @@ body.layout-vertical .sub-rail-head {
   padding: 6px 6px 8px; border-bottom: 1px solid var(--border); background: transparent;
 }
 body.layout-vertical .sub-rail-list { padding: 4px 4px 6px; }
-body.layout-vertical .left-deck-slot .clip-strip-bar {
-  flex-direction: row; align-items: center; gap: 6px; padding: 8px 10px;
-  border-radius: 12px; border: 1px solid var(--border); background: var(--card);
+.clip-strip-title {
+  display: none; margin-right: auto;
+  font-size: 11.5px; font-weight: 700; color: var(--muted);
+  letter-spacing: 0.2px; white-space: nowrap;
 }
+body.layout-vertical .left-deck-slot .clip-strip-bar {
+  flex-direction: column; align-items: stretch; gap: 7px; padding: 10px 11px;
+  border-radius: 14px; border: 1px solid var(--border); background: var(--card);
+}
+body.layout-vertical .left-deck-slot .clip-scroll-btn { display: none; }
+body.layout-vertical .left-deck-slot .clip-strip-tools {
+  order: -1; border-left: none; padding-left: 0;
+  border-bottom: 1px solid var(--border); padding-bottom: 6px;
+  display: flex; align-items: center; justify-content: flex-end; gap: 6px; width: 100%;
+}
+body.layout-vertical .left-deck-slot .clip-strip-title { display: inline-flex; align-items: center; }
 body.layout-vertical .left-deck-slot .clip-strip {
-  flex-direction: row; align-items: center; overflow-x: auto; overflow-y: hidden;
-  max-height: none; flex: 1; gap: 6px;
+  flex-direction: column; align-items: stretch;
+  overflow-x: hidden; overflow-y: auto; max-height: 184px;
+  gap: 6px; padding: 2px 2px 4px;
 }
 body.layout-vertical .left-deck-slot .clip-pill {
-  width: auto; padding: 5px 9px; flex-shrink: 0;
+  width: 100%; min-height: 36px; padding: 8px 11px;
+  font-size: 13px; border-radius: 10px; justify-content: flex-start; gap: 7px;
 }
-body.layout-vertical .left-deck-slot .clip-strip-tools {
-  border-top: none; border-left: 1px solid var(--border); padding-top: 0; padding-left: 6px;
+body.layout-vertical .left-deck-slot .clip-pill .clip-label {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-body.layout-vertical .left-deck-slot .clip-scroll-btn { display: inline-flex; }
+body.layout-vertical .left-deck-slot .clip-op-btn {
+  padding: 4px 7px; font-size: 11.5px; border-radius: 7px;
+}
+body.layout-vertical .left-deck-slot .clip-pill.drop-before { box-shadow: 0 -3px 0 var(--accent); }
+body.layout-vertical .left-deck-slot .clip-pill.drop-after { box-shadow: 0 3px 0 var(--accent); }
+body.theme-neumorphism.layout-vertical .left-deck-slot .clip-pill {
+  background: var(--bg); border: 1px solid var(--neu-hairline);
+  box-shadow: -3px -3px 6px var(--neu-light-sm), 3px 3px 6px var(--neu-dark-sm);
+}
+body.theme-neumorphism.layout-vertical .left-deck-slot .clip-pill.active {
+  background: var(--accent-soft); border-color: var(--accent-border);
+  box-shadow: inset 3px 3px 6px var(--neu-dark-sm), inset -3px -3px 6px var(--neu-light-sm), inset 3px 0 0 var(--accent);
+}
 body.layout-vertical .left-deck-slot .deck-tuning-panel {
   display: flex; flex-direction: column; align-items: stretch; gap: 7px;
   padding: 9px 11px; border-radius: 12px;

@@ -1,5 +1,5 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=52";
-import { pickNextTranslationTask } from "./translation-queue.js?v=52";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=53";
+import { pickNextTranslationTask } from "./translation-queue.js?v=53";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -8,7 +8,7 @@ import {
   detectScriptEpisodeByCues,
   createDramaScriptStore,
   buildScriptTimelineViewModel
-} from "./script-matcher.js?v=52";
+} from "./script-matcher.js?v=53";
 import {
   translateLines,
   getLastTranslateStats,
@@ -20,9 +20,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=52";
-import { createTetrisModalController } from "./tetris-game.js?v=52";
-import { createDeliveryShotController } from "./delivery-shot.js?v=52";
+} from "./translator.js?v=53";
+import { createTetrisModalController } from "./tetris-game.js?v=53";
+import { createDeliveryShotController } from "./delivery-shot.js?v=53";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
@@ -35,8 +35,8 @@ import {
   loadClipSubtitleCache,
   deleteClipSubtitleCache,
   selectReusableClipCache
-} from "./review-snapshot.js?v=52";
-import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=52";
+} from "./review-snapshot.js?v=53";
+import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=53";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -46,7 +46,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=52";
+} from "./folder-parser.js?v=53";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -62,7 +62,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=52";
+} from "./jianying-browser-exporter.js?v=53";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -966,7 +966,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=52", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=53", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -3511,6 +3511,13 @@ function renderClipStrip() {
   });
 
   const toolsWrap = el.clipStripTools || el.clipStrip;
+
+  if (el.clipStripTools) {
+    const titleEl = document.createElement("span");
+    titleEl.className = "clip-strip-title";
+    titleEl.textContent = `本集片段 (${ep.clips.length} 段)`;
+    toolsWrap.appendChild(titleEl);
+  }
 
   const addBtn = document.createElement("button");
   addBtn.type = "button";

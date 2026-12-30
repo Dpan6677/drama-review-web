@@ -1,4 +1,4 @@
-import { extractEpisodeNumber } from "./script-matcher.js?v=52";
+import { extractEpisodeNumber } from "./script-matcher.js?v=53";
 
 const VIDEO_EXTS = new Set(["mp4", "mov", "mkv", "webm", "m4v", "avi", "flv", "wmv"]);
 const SUB_EXTS = new Set(["srt", "vtt"]);
