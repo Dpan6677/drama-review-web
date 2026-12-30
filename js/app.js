@@ -1,5 +1,5 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=50";
-import { pickNextTranslationTask } from "./translation-queue.js?v=50";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=51";
+import { pickNextTranslationTask } from "./translation-queue.js?v=51";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -7,7 +7,7 @@ import {
   extractEpisodeNumber,
   detectScriptEpisodeByCues,
   createDramaScriptStore
-} from "./script-matcher.js?v=50";
+} from "./script-matcher.js?v=51";
 import {
   translateLines,
   getLastTranslateStats,
@@ -19,9 +19,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=50";
-import { createTetrisModalController } from "./tetris-game.js?v=50";
-import { createDeliveryShotController } from "./delivery-shot.js?v=50";
+} from "./translator.js?v=51";
+import { createTetrisModalController } from "./tetris-game.js?v=51";
+import { createDeliveryShotController } from "./delivery-shot.js?v=51";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
@@ -34,8 +34,8 @@ import {
   loadClipSubtitleCache,
   deleteClipSubtitleCache,
   selectReusableClipCache
-} from "./review-snapshot.js?v=50";
-import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=50";
+} from "./review-snapshot.js?v=51";
+import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=51";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -45,7 +45,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=50";
+} from "./folder-parser.js?v=51";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -61,7 +61,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=50";
+} from "./jianying-browser-exporter.js?v=51";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -917,7 +917,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=50", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=51", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;

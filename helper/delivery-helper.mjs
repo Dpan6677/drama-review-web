@@ -71,21 +71,17 @@ function ensureNativeWhisperReady() {
   const localAppData = process.env.LOCALAPPDATA || "";
   const cliCandidates = [
     process.env.WHISPER_CLI_PATH || "",
+    path.join(__dirname, "whisper-cli.exe"),
     path.join(__dirname, "bin", "whisper-cli.exe"),
     path.join(NATIVE_ASR_STAGE_DIR, "whisper-cli.exe"),
-    "D:\\方治平\\短剧审片工作台——桑版\\_release\\runtime-win\\whisper-cli.exe",
-    "W:\\短剧审片工作台\\_release\\runtime-win\\whisper-cli.exe",
-    "\\\\192.168.110.96\\public\\短剧审片工作台\\_release\\runtime-win\\whisper-cli.exe",
     localAppData ? path.join(localAppData, "VideoTranslatorWeb", "client_app", "bin", "win", "whisper-cli.exe") : ""
   ].filter(Boolean);
 
   const modelDirCandidates = [
     process.env.WHISPER_MODEL_PATH || "",
+    __dirname,
     path.join(__dirname, "models"),
     NATIVE_ASR_STAGE_DIR,
-    "D:\\方治平\\短剧审片工作台——桑版\\_release\\models",
-    "W:\\短剧审片工作台\\_release\\models",
-    "\\\\192.168.110.96\\public\\短剧审片工作台\\_release\\models",
     localAppData ? path.join(localAppData, "VideoTranslatorWeb", "client_app", "models") : ""
   ].filter(Boolean);
 
@@ -327,7 +323,7 @@ async function runInstallNativeAsr() {
   nativeAsrInstallState.status = "running";
   nativeAsrInstallState.percent = 2;
   nativeAsrInstallState.error = "";
-  nativeAsrInstallState.message = "正在检测本地及公司共享盘是否已有组件...";
+  nativeAsrInstallState.message = "正在检测本地是否已有组件...";
 
   try {
     cachedNativeAsr = null;
@@ -346,8 +342,9 @@ async function runInstallNativeAsr() {
       const zipPath = path.join(NATIVE_ASR_STAGE_DIR, "whisper-bin-x64.zip");
       await downloadFileWithFallback(
         [
-          "https://github.com/ggml-org/whisper.cpp/releases/latest/download/whisper-bin-x64.zip",
-          "https://gh-proxy.com/https://github.com/ggml-org/whisper.cpp/releases/latest/download/whisper-bin-x64.zip"
+          "https://gh-proxy.com/https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
+          "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
+          "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip"
         ],
         zipPath,
         (got, total) => {
@@ -1122,7 +1119,7 @@ const server = http.createServer(async (req, res) => {
       const asr = ensureNativeWhisperReady();
       sendJson(res, 200, {
         ok: true,
-        version: "1.4.0",
+        version: "1.5.0",
         port: PORT,
         jianyingRunning: jy.running,
         jianyingTitle: jy.title,

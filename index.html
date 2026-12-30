@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=50" />
+  <link rel="stylesheet" href="./styles.css?v=51" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -856,17 +856,27 @@
         <div class="delivery-tip" style="line-height:1.65; color:var(--text);">
           <b>① 下载后</b>：双击压缩包里的 <code>启动交付截图助手.bat</code>（可拖到桌面方便下次点一下直接开）。<br />
           <b>② 保持黑窗口开着</b>（最小化没关系），本弹窗会自动变成绿色「已就绪」。<br />
-          <span style="color:var(--muted);">* 浏览器出于安全限制无法自动替你双击运行下载的 .bat，手动双击一次即可。公司内网电脑会自动从共享盘读取 Node 和 ggml-small.bin 模型，免安装。</span>
+          <span style="color:var(--muted);">* 浏览器出于安全限制无法自动替你双击运行下载的 .bat，手动双击一次即可。未安装 Node.js 时脚本会自动在线下载免安装版；本地若未下载语音模型，可在弹窗内一键自动下载或点下方直链手动下载。</span>
         </div>
       </div>
 
       <div class="delivery-section" id="nativeAsrInstallWrap" style="display:none;">
-        <div class="delivery-label">当前电脑未在局域网共享盘找到模型（外网电脑可一键在线下载）</div>
+        <div class="delivery-label">本机尚未下载 whisper.cpp 引擎或 ggml-small.bin 模型（一键自动下载配置，仅首次需要）</div>
         <div class="delivery-row">
           <button class="btn btn-amber btn-sm" type="button" id="btnInstallNativeAsr">⬇️ 一键下载 whisper.cpp + Small 模型 (~480MB)</button>
         </div>
         <div class="delivery-prog-track" style="margin-top:4px;"><div class="delivery-prog-fill" id="nativeAsrProgFill"></div></div>
         <div class="delivery-tip" id="nativeAsrProgText"></div>
+      </div>
+
+      <div class="delivery-section">
+        <div class="delivery-label">组件直链下载（手动备用）</div>
+        <div class="delivery-row" style="flex-wrap:wrap; gap:6px;">
+          <a class="btn btn-sm" href="https://npmmirror.com/mirrors/node/v22.14.0/win-x64/node.exe" target="_blank" rel="noopener" style="text-decoration:none;">⬇️ Node.js 免安装版 (node.exe · ~80MB)</a>
+          <a class="btn btn-sm" href="https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-small.bin" target="_blank" rel="noopener" style="text-decoration:none;">⬇️ ggml-small.bin 模型 (~465MB)</a>
+          <a class="btn btn-sm" href="https://gh-proxy.com/https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip" target="_blank" rel="noopener" style="text-decoration:none;">⬇️ whisper.cpp 引擎 (Win x64 · ~9MB)</a>
+        </div>
+        <div class="delivery-tip">手动下载的文件解压/放入助手同目录即可自动识别，无需额外安装。</div>
       </div>
 
       <div style="display:flex; gap:8px; align-items:center; margin-top:12px;">
@@ -879,6 +889,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=50"></script>
+  <script type="module" src="./js/app.js?v=51"></script>
 </body>
 </html>
