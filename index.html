@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="ocean">
+<html lang="zh-CN" data-theme="nordic-slate">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=51" />
+  <link rel="stylesheet" href="./styles.css?v=52" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -22,128 +22,162 @@
   </div>
 
   <div class="app">
-    <!-- Header -->
-    <div class="header">
-      <div class="brand">🎬 短剧实时翻译 · 云端审片台</div>
-      <button class="btn btn-primary" id="btnPickFolder" title="选择一部或多部剧的总文件夹（多次导入会自动加入顶部剧集切换栏）">+ 导入剧集文件夹</button>
-      <button class="btn" id="btnPickFile">选择单集片段</button>
+    <!-- Header (Single-Row Command Bar + Engine Popover) -->
+    <div class="header" id="appHeader">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="m10 8.8 5.2 3.2-5.2 3.2z" fill="currentColor" stroke="none"/></svg>
+        </span>
+        <span class="brand-text">短剧审片台</span>
+      </div>
+      <button class="btn btn-primary" id="btnPickFolder" title="选择一部或多部剧的总文件夹（多次导入会自动加入顶部剧集切换栏）">+ 导入剧集</button>
+      <button class="btn btn-sm" id="btnOpenHistory" title="查看所有历史审片剧目记录、进度与一键续审">历史 (0)</button>
       <span class="pill" id="folderPill" title="">未载入剧集</span>
-      <button class="btn btn-sm" id="btnOpenHistory" title="查看所有历史审片剧目记录、进度与一键续审">📚 历史记录 (0)</button>
 
-      <div class="ctrl-group">
-        <span class="ctrl-label">语音:</span>
-        <select id="selLang" title="专注英语与西班牙语识别：审西语剧建议直接选「西班牙语 (ES)」，审英语剧选「英语 (EN)」">
-          <option value="auto" selected>自动识别 (英/西)</option>
-          <option value="es">西班牙语 (ES · 推荐)</option>
-          <option value="en">英语 (EN)</option>
-        </select>
-      </div>
+      <div class="header-sep"></div>
 
-      <div class="ctrl-group">
-        <span class="ctrl-label">译为:</span>
-        <select id="selTargetLang">
-          <option value="zh-CN" selected>简体中文</option>
-          <option value="zh-TW">繁體中文</option>
-          <option value="en">English (英语)</option>
-          <option value="es">Español (西语)</option>
-        </select>
-      </div>
-
-      <div class="ctrl-group">
-        <span class="ctrl-label">模型:</span>
-        <select id="selModel" title="首次使用会从镜像站缓存到当前浏览器，后续秒开">
-          <option value="onnx-community/whisper-tiny">Whisper Tiny (~40MB 极速)</option>
-          <option value="onnx-community/whisper-base" selected>Whisper Base (~80MB 均衡推荐)</option>
-          <option value="onnx-community/whisper-small">Whisper Small (~240MB 西语高精)</option>
-          <option value="onnx-community/whisper-large-v3-turbo">Whisper Large-v3-Turbo (~720MB 西语/抗BGM旗舰)</option>
-          <option value="local-whisper-cpp" id="optLocalWhisperCpp">⚡ 本地极速 (whisper.cpp Small · 需开助手)</option>
-        </select>
-        <button class="btn btn-xs" type="button" id="btnNativeAsrModal" title="下载并启用本机原生 whisper.cpp 极速识别引擎（小黑窗助手，无需安装依赖）">⚡ 本地加速</button>
-      </div>
-
-      <div class="ctrl-group">
-        <span class="ctrl-label">字幕:</span>
-        <select id="selSubMode">
-          <option value="zh" selected>仅译文</option>
-          <option value="bilingual">双语对照</option>
-          <option value="orig">仅原文</option>
-          <option value="off">隐藏字幕</option>
-        </select>
-      </div>
-
-      <label class="chk" title="提取音轨送入 Whisper 前滤除 120Hz 以下低频 BGM 鼓点并增强人声频段（不影响原片播放声音）">
-        <input type="checkbox" id="chkVocalEnhance" checked /> 🎙️ 人声增强
-      </label>
-
-      <label class="chk" title="部分 Windows 显卡 WebGPU 推理可能产生隐性精度漂移导致听写乱词；默认已启用 CPU (WASM) 稳态推理，取消勾选可切回硬件加速">
-        <input type="checkbox" id="chkForceWasm" checked /> CPU稳态
-      </label>
-
-      <label class="chk" title="默认使用官方高速源（跨域最稳定，失败时自动切换镜像）">
-        <input type="checkbox" id="chkMirror" /> 优先镜像
-      </label>
-
-      <button class="btn btn-sm" id="btnPreloadModel" title="提前将浏览器本地 Whisper 模型缓存到本机">预加载 AI</button>
-      <button class="btn btn-sm" id="btnLlmSettings" title="可选配置 AI 大模型上下文短剧精翻（DeepSeek / Gemini / 硅基流动 / 豆包 / OpenAI 等），未配置时默认免费 Google 跨句合译">✨ AI精翻: 关</button>
+      <button class="btn btn-xs" type="button" id="btnNativeAsrModal" title="下载并启用本机原生 whisper.cpp 极速识别引擎（小黑窗助手，无需安装依赖）">⚡ 本地加速</button>
       <button class="btn btn-sm" id="btnScriptCompare" title="导入双语剧本 (.docx / .pdf / .txt) 自动按集对照：人物按剧本念直接采用原版地道中文，念错或漏句自动标黄提醒（纯浏览器本地解析，免费可用）">📖 双语剧本</button>
+      <button class="btn btn-sm" id="btnLlmSettings" title="可选配置 AI 大模型上下文短剧精翻（DeepSeek / Gemini / 硅基流动 / 豆包 / OpenAI 等），未配置时默认免费 Google 跨句合译">✨ AI精翻: 关</button>
       <button class="btn btn-sm" id="btnDeliveryShot" title="一键自动截取交付清单：Mountain 第1-20集提示词（20张）+ 剪映时间线第1-20集（20张），自动放入对应文件夹">📸 交付截图</button>
 
-      <div class="ai-pill-wrap" title="浏览器本地 AI 引擎状态（模型缓存在本地，无需后台服务器）">
-        <span class="ai-status-text" id="aiStatusPill">AI 待命</span>
-        <div class="ai-bar-wrap" id="aiProgressBar"><div class="ai-bar-fill" id="aiProgressFill"></div></div>
+      <div class="popover-anchor">
+        <button class="btn btn-sm" type="button" id="btnEnginePopover" aria-expanded="false" title="展开识别语言、模型、字幕显示、人声增强、面板显隐等偏好设置">⚙ 引擎与偏好 ▾</button>
+        <div class="engine-popover" id="enginePopover" role="menu">
+          <div class="popover-section">
+            <div class="popover-title">导入与引擎设置</div>
+            <div class="popover-grid">
+              <div class="ctrl-group">
+                <span class="ctrl-label">语音</span>
+                <select id="selLang" title="专注英语与西班牙语识别：审西语剧建议直接选「西班牙语 (ES)」，审英语剧选「英语 (EN)」">
+                  <option value="auto" selected>自动识别 (英/西)</option>
+                  <option value="es">西班牙语 (ES · 推荐)</option>
+                  <option value="en">英语 (EN)</option>
+                </select>
+              </div>
+              <div class="ctrl-group">
+                <span class="ctrl-label">译为</span>
+                <select id="selTargetLang">
+                  <option value="zh-CN" selected>简体中文</option>
+                  <option value="zh-TW">繁體中文</option>
+                  <option value="en">English (英语)</option>
+                  <option value="es">Español (西语)</option>
+                </select>
+              </div>
+              <div class="ctrl-group popover-span2">
+                <span class="ctrl-label">模型</span>
+                <select id="selModel" style="flex:1;" title="首次使用会从镜像站缓存到当前浏览器，后续秒开">
+                  <option value="onnx-community/whisper-tiny">Whisper Tiny (~40MB 极速)</option>
+                  <option value="onnx-community/whisper-base" selected>Whisper Base (~80MB 均衡推荐)</option>
+                  <option value="onnx-community/whisper-small">Whisper Small (~240MB 西语高精)</option>
+                  <option value="onnx-community/whisper-large-v3-turbo">Whisper Large-v3-Turbo (~720MB 西语/抗BGM旗舰)</option>
+                  <option value="local-whisper-cpp" id="optLocalWhisperCpp">⚡ 本地极速 (whisper.cpp Small · 需开助手)</option>
+                </select>
+              </div>
+              <div class="ctrl-group popover-span2">
+                <span class="ctrl-label">字幕</span>
+                <select id="selSubMode" style="flex:1;">
+                  <option value="zh" selected>仅译文</option>
+                  <option value="bilingual">双语对照</option>
+                  <option value="orig">仅原文</option>
+                  <option value="off">隐藏字幕</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="popover-section">
+            <div class="popover-title">音频与推理开关</div>
+            <div class="popover-checks">
+              <label class="chk" title="提取音轨送入 Whisper 前滤除 120Hz 以下低频 BGM 鼓点并增强人声频段（不影响原片播放声音）">
+                <input type="checkbox" id="chkVocalEnhance" checked /> 人声增强
+              </label>
+              <label class="chk" title="部分 Windows 显卡 WebGPU 推理可能产生隐性精度漂移导致听写乱词；默认已启用 CPU (WASM) 稳态推理，取消勾选可切回硬件加速">
+                <input type="checkbox" id="chkForceWasm" checked /> CPU稳态
+              </label>
+              <label class="chk" title="默认使用官方高速源（跨域最稳定，失败时自动切换镜像）">
+                <input type="checkbox" id="chkMirror" /> 优先镜像
+              </label>
+            </div>
+            <div class="popover-row">
+              <button class="btn btn-sm" id="btnPickFile">选择单集片段</button>
+              <button class="btn btn-sm" id="btnPreloadModel" title="提前将浏览器本地 Whisper 模型缓存到本机">预加载 AI</button>
+              <div class="ai-pill-wrap" title="浏览器本地 AI 引擎状态（模型缓存在本地，无需后台服务器）">
+                <span class="ai-status-text" id="aiStatusPill">AI 待命</span>
+                <div class="ai-bar-wrap" id="aiProgressBar"><div class="ai-bar-fill" id="aiProgressFill"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="popover-section">
+            <div class="popover-title">界面与面板</div>
+            <div class="popover-row">
+              <button class="btn btn-sm" id="btnToggleSubRail">隐藏字幕栏</button>
+              <button class="btn btn-sm" id="btnToggleSidebar">隐藏侧边栏</button>
+              <button class="btn btn-sm" id="btnRetranslateClip" title="仅重新识别并翻译当前播放的这一片段（不影响本集其他片段）">重译当前段</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="spacer"></div>
-      <button class="btn btn-sm btn-active" id="btnToggleLayout" title="在「9:16 竖屏影院大窗」与「传统横屏布局」之间一键切换">📱 竖屏大窗</button>
-      <button class="btn btn-sm" id="btnOpenTetris" title="审片间隙放松一下：经典俄罗斯方块（多行消除分数翻倍、晶钻建模、光束碎晶特效、双击空格确认瞬落，自动保存最高分）">🎮 游戏</button>
-      <select id="selTheme" title="切换界面视觉风格（共 10 款主题）">
-        <option value="ocean" selected>🌊 深海流光</option>
-        <option value="matcha">🍵 护眼抹茶</option>
-        <option value="peach">🍑 奶油蜜桃</option>
-        <option value="cocoa">🌙 暖夜可可</option>
-        <option value="sakura">🌸 樱花奶昔</option>
-        <option value="lavender">💜 薰衣草雾</option>
-        <option value="nordic">❄️ 北欧极简</option>
-        <option value="cyber">⚡ 赛博霓虹</option>
-        <option value="cinema">🎬 黑金影院</option>
-        <option value="forest">🌲 暗夜森林</option>
+      <button class="btn btn-sm btn-active" id="btnToggleLayout" title="在「居中对称竖屏布局」与「传统横屏布局」之间一键切换">竖屏居中</button>
+      <button class="btn btn-sm" id="btnOpenTetris" title="审片间隙放松一下：经典俄罗斯方块（多行消除分数翻倍、晶钻建模、光束碎晶特效、双击空格确认瞬落，自动保存最高分）">游戏</button>
+      <select id="selTheme" title="切换界面视觉风格（4 款低调暗夜新拟物 + 10 款经典主题）">
+        <option value="nordic-slate" selected>雾岚灰蓝 · 新拟物</option>
+        <option value="obsidian-gold">曜石鎏金 · 新拟物</option>
+        <option value="racing-pine">墨玉松烟 · 新拟物</option>
+        <option value="smoked-bronze">勃艮第雪茄 · 新拟物</option>
+        <option value="ocean">深海流光</option>
+        <option value="matcha">护眼抹茶</option>
+        <option value="peach">奶油蜜桃</option>
+        <option value="cocoa">暖夜可可</option>
+        <option value="sakura">樱花奶昔</option>
+        <option value="lavender">薰衣草雾</option>
+        <option value="nordic">北欧极简</option>
+        <option value="cyber">赛博霓虹</option>
+        <option value="cinema">黑金影院</option>
+        <option value="forest">暗夜森林</option>
       </select>
-      <button class="btn btn-sm" id="btnToggleSubRail">隐藏字幕栏</button>
-      <button class="btn btn-sm" id="btnRetranslateClip" title="仅重新识别并翻译当前播放的这一片段（不影响本集其他片段）">重译当前段</button>
       <button class="btn btn-sm" id="btnRetranslate">重译本集</button>
-      <button class="btn btn-sm" id="btnToggleSidebar">隐藏侧边栏</button>
     </div>
 
     <!-- Multi-Drama Switcher Strip -->
     <div class="drama-bar" id="dramaBar"></div>
 
     <!-- Main Workspace -->
-    <div class="main">
-      <!-- Left Subtitle Auto-Follow Rail -->
+    <div class="main" id="mainWorkspace">
+      <!-- Left Wing: Tuning Slot + Script-Synced Subtitle Timeline + Export Slot -->
       <aside class="sub-rail" id="subRail">
+        <div class="left-deck-slot" id="leftDeckSlot"></div>
         <div class="sub-rail-head">
           <div class="sub-rail-row">
             <span class="sec-title" id="subRailTitle">字幕时间轴 (0)</span>
-            <label class="chk" title="视频播放时左侧字幕自动高亮并滚动到当前句">
+            <label class="chk" title="视频播放时左侧字幕自动高亮并居中滚动到当前句">
               <input type="checkbox" id="chkSubAutoScroll" checked /> 自动跟随
             </label>
           </div>
           <div class="sub-rail-row">
-            <button class="btn btn-xs btn-active" id="btnSubRailScope">范围：本集全部</button>
+            <div style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;">
+              <button class="btn btn-xs btn-active" id="btnSubRailScriptMode" title="载入双语剧本后，时间轴随完整剧本（含场次与动作描写）同步滚动，仅当前匹配台词柔光高亮">📖 剧本伴随</button>
+              <button class="btn btn-xs btn-active" id="btnSubRailScope">范围：本集全部</button>
+            </div>
             <span style="font-size:11px; color:var(--muted);">点击任意句跳播</span>
           </div>
         </div>
         <div class="sub-rail-list" id="subRailList">
           <div class="sub-rail-empty">
-            载入视频后，这里会按顺序显示整集台词。<br />播放时自动跟随跳转，点击任意台词即可定位到对应视频画面。
+            载入视频后，这里会按顺序显示整集台词（导入双语剧本后自动伴随完整剧情滚动，仅当前台词柔光高亮）。<br />播放时自动跟随跳转，点击任意台词即可定位到对应视频画面。
           </div>
         </div>
+        <div class="left-export-slot" id="leftExportSlot"></div>
       </aside>
 
       <!-- Center Video Stage -->
       <div class="stage-col">
-        <div class="video-wrap" id="videoWrap">
-          <video id="player" controls playsinline></video>
+        <div class="cinema-cradle" id="cinemaCradle">
+          <div class="video-wrap" id="videoWrap">
+            <video id="player" controls playsinline></video>
 
           <div class="player-drop-hint">
             <div class="player-drop-hint-card" id="playerDropHintText">松开鼠标：按顺序连播这一集</div>
@@ -168,15 +202,16 @@
 
           <div class="sub-pending-badge" id="subPendingBadge">正在浏览器内识别 + 翻译当前片段...</div>
 
-          <div class="sub-overlay" id="subOverlay" style="bottom: 10%;">
-            <div class="sub-box" id="subBox" style="display:none; font-size: 24px;">
-              <div class="sub-zh" id="subZh"></div>
-              <div class="sub-orig" id="subOrig"></div>
+            <div class="sub-overlay" id="subOverlay" style="bottom: 10%;">
+              <div class="sub-box" id="subBox" style="display:none; font-size: 24px;">
+                <div class="sub-zh" id="subZh"></div>
+                <div class="sub-orig" id="subOrig"></div>
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- Stage Control Deck (Moves alongside 9:16 video in vertical mode) -->
+        <!-- Stage Control Deck (Distributes into Left Wing in centered vertical mode) -->
         <div class="stage-deck" id="stageDeck">
           <!-- Active episode clip sequence strip -->
           <div class="clip-strip-bar" id="clipStripBar">
@@ -187,61 +222,64 @@
           </div>
 
           <!-- Controls Strip -->
-          <div class="sub-controls">
-            <div class="deck-status-block">
-              <span class="episode-timeline-info" id="epTimelineInfo">未播放分集</span>
-              <div class="trans-progress" id="transProgress">就绪</div>
-              <span class="trans-channel-badge" id="transChannelBadge" style="display:none;"></span>
-            </div>
-
-            <div class="deck-tuning-block">
-              <div class="ctrl-group">
-                <span class="ctrl-label">字号</span>
-                <input type="range" id="rngFontSize" min="16" max="44" value="24" />
+          <div class="sub-controls" id="subControlsBar">
+            <div class="deck-tuning-panel" id="deckTuningPanel">
+              <div class="deck-status-block">
+                <span class="episode-timeline-info" id="epTimelineInfo">未播放分集</span>
+                <div class="trans-progress" id="transProgress">就绪</div>
+                <span class="trans-channel-badge" id="transChannelBadge" style="display:none;"></span>
               </div>
 
-              <div class="ctrl-group">
-                <span class="ctrl-label">位置</span>
-                <input type="range" id="rngBottom" min="3" max="38" value="10" title="向上拖动可用黑底盖住视频原有硬字幕" />
+              <div class="deck-tuning-block">
+                <div class="ctrl-group">
+                  <span class="ctrl-label">字号</span>
+                  <input type="range" id="rngFontSize" min="16" max="44" value="24" />
+                </div>
+
+                <div class="ctrl-group">
+                  <span class="ctrl-label">位置</span>
+                  <input type="range" id="rngBottom" min="3" max="38" value="10" title="向上拖动可用黑底盖住视频原有硬字幕" />
+                </div>
+
+                <div class="ctrl-group" title="微调字幕出现时机：正数(+)延后出现，负数(-)提前出现；点中间数值可归零（导出字幕和导入剪映会同步应用）">
+                  <span class="ctrl-label">延时</span>
+                  <button class="btn btn-xs" type="button" id="btnSubOffsetMinus" title="提前 0.1 秒">-0.1s</button>
+                  <button class="btn btn-xs sync-offset-pill" type="button" id="btnSubOffsetReset" title="点击归零 (0.0s)">0.0s</button>
+                  <button class="btn btn-xs" type="button" id="btnSubOffsetPlus" title="延后 0.1 秒">+0.1s</button>
+                </div>
+
+                <button class="btn btn-sm" id="btnSolidMask" title="纯黑不透明底框，可直接遮挡原视频底部外语硬字幕">纯黑遮挡底</button>
+
+                <div class="ctrl-group">
+                  <button class="btn btn-sm speed-btn btn-active" data-rate="1">1x</button>
+                  <button class="btn btn-sm speed-btn" data-rate="1.25">1.25x</button>
+                  <button class="btn btn-sm speed-btn" data-rate="1.5">1.5x</button>
+                  <button class="btn btn-sm speed-btn" data-rate="2">2x</button>
+                </div>
+
+                <div class="ctrl-group" title="精审排查工具：, / . 逐帧步进，L 循环复看当前 3 秒，C 一键开关字幕">
+                  <button class="btn btn-xs" type="button" id="btnFramePrev" title="逐帧后退 (,)">⏮ 逐帧</button>
+                  <button class="btn btn-xs" type="button" id="btnFrameNext" title="逐帧前进 (.)">逐帧 ⏭</button>
+                  <button class="btn btn-xs" type="button" id="btnLoop3s" title="循环复看当前 3 秒 (L)">🔁 3秒</button>
+                </div>
               </div>
 
-              <div class="ctrl-group" title="微调字幕出现时机：正数(+)延后出现，负数(-)提前出现；点中间数值可归零（导出字幕和导入剪映会同步应用）">
-                <span class="ctrl-label">延时</span>
-                <button class="btn btn-xs" type="button" id="btnSubOffsetMinus" title="提前 0.1 秒">-0.1s</button>
-                <button class="btn btn-xs sync-offset-pill" type="button" id="btnSubOffsetReset" title="点击归零 (0.0s)">0.0s</button>
-                <button class="btn btn-xs" type="button" id="btnSubOffsetPlus" title="延后 0.1 秒">+0.1s</button>
-              </div>
-
-              <button class="btn btn-sm" id="btnSolidMask" title="纯黑不透明底框，可直接遮挡原视频底部外语硬字幕">纯黑遮挡底</button>
-
-              <div class="ctrl-group">
-                <button class="btn btn-sm speed-btn btn-active" data-rate="1">1x</button>
-                <button class="btn btn-sm speed-btn" data-rate="1.25">1.25x</button>
-                <button class="btn btn-sm speed-btn" data-rate="1.5">1.5x</button>
-                <button class="btn btn-sm speed-btn" data-rate="2">2x</button>
-              </div>
-
-              <div class="ctrl-group" title="精审排查工具：, / . 逐帧步进，L 循环复看当前 3 秒，C 一键开关字幕">
-                <button class="btn btn-xs" type="button" id="btnFramePrev" title="逐帧后退 (,)">⏮ 逐帧</button>
-                <button class="btn btn-xs" type="button" id="btnFrameNext" title="逐帧前进 (.)">逐帧 ⏭</button>
-                <button class="btn btn-xs" type="button" id="btnLoop3s" title="循环复看当前 3 秒 (L)">🔁 3秒</button>
+              <div class="deck-switches-block">
+                <label class="chk" title="按顺序自动连播本集下一片段">
+                  <input type="checkbox" id="chkAutoChain" checked /> 顺序连播
+                </label>
+                <label class="chk" title="翻译完当前点击的这集后，自动在后台顺延翻译后续集数直到最后一集（不会自动从第 1 集开始；点重译时自动暂停并优先重译）">
+                  <input type="checkbox" id="chkAutoNextEp" checked /> 顺延译下集
+                </label>
+                <label class="chk" title="去掉句末多余逗号句号，并将长句按时间拆分，适合剪映竖屏">
+                  <input type="checkbox" id="chkJianying" checked /> 剪映排版
+                </label>
               </div>
             </div>
 
             <div class="spacer"></div>
-            <div class="deck-switches-block">
-              <label class="chk" title="按顺序自动连播本集下一片段">
-                <input type="checkbox" id="chkAutoChain" checked /> 顺序连播
-              </label>
-              <label class="chk" title="翻译完当前点击的这集后，自动在后台顺延翻译后续集数直到最后一集（不会自动从第 1 集开始；点重译时自动暂停并优先重译）">
-                <input type="checkbox" id="chkAutoNextEp" checked /> 顺延译下集
-              </label>
-              <label class="chk" title="去掉句末多余逗号句号，并将长句按时间拆分，适合剪映竖屏">
-                <input type="checkbox" id="chkJianying" checked /> 剪映排版
-              </label>
-            </div>
             <div class="deck-review-slot" id="deckReviewSlot"></div>
-            <div class="deck-actions-block">
+            <div class="deck-actions-block" id="deckActionsBlock">
               <button class="btn btn-primary" id="btnExportEpisodeSrt" title="按当前排列顺序合并导出纯译文字幕 (.srt)">导出本集中文字幕 (.srt)</button>
               <button class="btn btn-green" id="btnExportJianying" title="一剧生成一个剪映草稿，每集独立一条时间线（视频 + 译文字幕自动上轨），后续导入自动追加">🎬 导入剪映</button>
               <button class="btn btn-sm" id="btnQuickMark" title="切换批注模式并在当前时间点打点 (M)">💬 打点 (M)</button>
@@ -272,7 +310,7 @@
           </div>
           <div class="scroll-list" id="epList"></div>
           <div class="ep-actions">
-            <button class="btn btn-green btn-sm" style="flex:1;" id="btnApproveEp">本集通过(播下集)</button>
+            <button class="btn btn-green btn-sm" style="flex:1.25;" id="btnApproveEp">通过(播下集)</button>
             <button class="btn btn-amber btn-sm" style="flex:1;" id="btnNeedsFixEp">本集需改</button>
             <button class="btn btn-sm" id="btnResetEp">重置</button>
           </div>
@@ -889,6 +927,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=51"></script>
+  <script type="module" src="./js/app.js?v=52"></script>
 </body>
 </html>

@@ -1078,6 +1078,30 @@ function splitScriptSentences(text, isZh, includeEllipsis = false) {
   return out.length > 0 ? out : [clean];
 }
 
+function classifyScriptFlowLine(line) {
+  const s = String(line || "").trim();
+  if (!s) return null;
+  if (isPageNumberLine(s)) return null;
+  if (/^[-=—_]{3,}$/.test(s)) return null;
+  if (/^\|?[\s:-]+\|[\s|:-]*$/.test(s)) return null;
+  if (/^[△▲▶]/.test(s)) return { kind: "action", text: s };
+  const noMdHeading = s.replace(/^#{1,4}\s+/, "").trim();
+  if (/^\d{1,3}-\d{1,3}[A-Za-z]?\s+/.test(noMdHeading)) return { kind: "scene", text: noMdHeading };
+  if (/^[【\[](?:场景|镜头|画面|转场|闪回|片尾|片头|过渡)/.test(s)) return { kind: "scene", text: s };
+  if (/^(出场人物|人物|角色|Personajes)\s*[：:]/i.test(s)) return { kind: "action", text: s };
+  return null;
+}
+
+function pushFlowEntry(epObj, entry) {
+  if (!epObj || !entry) return;
+  if (!Array.isArray(epObj.flow)) epObj.flow = [];
+  if ((entry.kind === "scene" || entry.kind === "action") && epObj.flow.length > 0) {
+    const prev = epObj.flow[epObj.flow.length - 1];
+    if (prev && prev.kind === entry.kind && prev.text === entry.text) return;
+  }
+  epObj.flow.push(entry);
+}
+
 function pushTurnPairs(epObj, speaker, zhRaw, origRaw, turnCounter) {
   const zh = String(zhRaw || "").replace(/\s+/g, " ").trim();
   const orig = String(origRaw || "").replace(/\s+/g, " ").trim();
@@ -1097,10 +1121,13 @@ function pushTurnPairs(epObj, speaker, zhRaw, origRaw, turnCounter) {
     }
   }
 
+  const pairIds = [];
   if (zhParts.length >= 2 && zhParts.length === origParts.length && zhParts.length <= 8) {
     for (let k = 0; k < zhParts.length; k++) {
+      const id = `${turnId}_s${k + 1}`;
+      pairIds.push(id);
       epObj.pairs.push({
-        id: `${turnId}_s${k + 1}`,
+        id,
         turnId,
         speaker: speaker || "",
         orig: origParts[k],
@@ -1108,17 +1135,21 @@ function pushTurnPairs(epObj, speaker, zhRaw, origRaw, turnCounter) {
       });
     }
     epObj.turns.push({ turnId, speaker: speaker || "", orig, zh });
+    pushFlowEntry(epObj, { kind: "turn", turnId, pairIds });
     return;
   }
 
+  const id = `${turnId}_s1`;
+  pairIds.push(id);
   epObj.pairs.push({
-    id: `${turnId}_s1`,
+    id,
     turnId,
     speaker: speaker || "",
     orig,
     zh
   });
   epObj.turns.push({ turnId, speaker: speaker || "", orig, zh });
+  pushFlowEntry(epObj, { kind: "turn", turnId, pairIds });
 }
 
 export function parseBilingualScriptText(rawText, fileName = "") {
@@ -1141,7 +1172,8 @@ export function parseBilingualScriptText(rawText, fileName = "") {
         epNum,
         title: title || `第${epNum}集`,
         pairs: [],
-        turns: []
+        turns: [],
+        flow: []
       };
     } else if (title && isChineseDominant(title) && !isChineseDominant(episodes[key].title)) {
       episodes[key].title = title;
@@ -1221,6 +1253,7 @@ export function parseBilingualScriptText(rawText, fileName = "") {
           pendingForeign = null;
           pendingSpeaker = "";
         }
+        pushFlowEntry(epObj, { kind: "action", text: line });
         continue;
       }
       actionStreak = 0;
@@ -1231,6 +1264,8 @@ export function parseBilingualScriptText(rawText, fileName = "") {
         pendingZh = null;
         pendingForeign = null;
         pendingSpeaker = "";
+        const flowItem = classifyScriptFlowLine(line);
+        if (flowItem) pushFlowEntry(epObj, flowItem);
         continue;
       }
 
@@ -1254,6 +1289,7 @@ export function parseBilingualScriptText(rawText, fileName = "") {
           });
           continue;
         }
+        pushFlowEntry(epObj, { kind: "action", text: line });
         continue;
       }
 
@@ -1382,6 +1418,7 @@ export function parseBilingualScriptText(rawText, fileName = "") {
       const fullFg = [firstFlushInfo.fg, ...unmatchedFg];
       epObj.pairs = [];
       epObj.turns = [];
+      epObj.flow = [];
       if (formatCounts.alternating_lines > 0) {
         formatCounts.alternating_lines--;
         if (formatCounts.alternating_lines === 0) delete formatCounts.alternating_lines;
@@ -2008,6 +2045,122 @@ export function detectScriptEpisodeByCues(origLines, scriptEpisodes) {
  * - Allows a single pre-drama script imported on an empty workbench
  *   to be claimed once by the first loaded drama, then cleared.
  */
+function stripFlowFromScript(parsedScript) {
+  if (!parsedScript || !parsedScript.episodes) return parsedScript;
+  const slimEps = {};
+  for (const [k, ep] of Object.entries(parsedScript.episodes)) {
+    if (!ep) continue;
+    const { flow, ...rest } = ep;
+    slimEps[k] = rest;
+  }
+  return { ...parsedScript, episodes: slimEps };
+}
+
+/**
+ * Builds an ordered timeline model interleaving scene headings, △ action lines,
+ * dialogue pairs, and matched/unmatched recognized video subtitle cues.
+ * Ensures zero duplicate DOM IDs (isPrimaryCueDom) and zero hidden extra cues.
+ */
+export function buildScriptTimelineViewModel(epObj, clips = []) {
+  const pairs = epObj && Array.isArray(epObj.pairs) ? epObj.pairs : [];
+  const pairById = new Map();
+  for (const p of pairs) {
+    if (p && p.id) pairById.set(p.id, p);
+  }
+
+  const cueByScriptId = new Map();
+  const allCues = [];
+  (Array.isArray(clips) ? clips : []).forEach((clip, clipIdx) => {
+    const cues = clip && Array.isArray(clip.cues) ? clip.cues : [];
+    cues.forEach((cue, cueIdx) => {
+      const ref = { clipIdx, cueIdx, cue, clipName: clip.name || "", key: `${clipIdx}:${cueIdx}` };
+      allCues.push(ref);
+      const sm = cue && cue.scriptMatch;
+      if (!sm) return;
+      const isLinkable = sm.status === "matched" || (sm.status === "partial" && Boolean(sm.scriptId));
+      if (!isLinkable) return;
+      const ids = Array.isArray(sm.scriptIds) && sm.scriptIds.length > 0
+        ? sm.scriptIds
+        : sm.scriptId
+          ? [sm.scriptId]
+          : [];
+      for (const sid of ids) {
+        if (sid && !cueByScriptId.has(sid)) {
+          cueByScriptId.set(sid, ref);
+        }
+      }
+    });
+  });
+
+  const hasFlow = Boolean(epObj && Array.isArray(epObj.flow) && epObj.flow.length > 0);
+  const flowSeq = hasFlow
+    ? epObj.flow
+    : pairs.map((p) => ({ kind: "turn", turnId: p.turnId || p.id, pairIds: [p.id] }));
+
+  const rows = [];
+  const placedCueKeys = new Set();
+  const placedPairIds = new Set();
+  let matchedCount = 0;
+
+  for (const entry of flowSeq) {
+    if (!entry) continue;
+    if (entry.kind === "scene" || entry.kind === "action") {
+      if (entry.text) rows.push({ kind: entry.kind, text: entry.text });
+      continue;
+    }
+    if (entry.kind === "turn" && Array.isArray(entry.pairIds)) {
+      for (const pid of entry.pairIds) {
+        const pair = pairById.get(pid);
+        if (!pair || placedPairIds.has(pid)) continue;
+        placedPairIds.add(pid);
+        const match = cueByScriptId.get(pid) || null;
+        let isPrimaryCueDom = false;
+        if (match) {
+          matchedCount++;
+          if (!placedCueKeys.has(match.key)) {
+            placedCueKeys.add(match.key);
+            isPrimaryCueDom = true;
+          }
+        }
+        rows.push({
+          kind: "dialogue",
+          pairId: pair.id,
+          speaker: pair.speaker || "",
+          zh: pair.zh || "",
+          orig: pair.orig || "",
+          matched: Boolean(match),
+          matchStatus: match?.cue?.scriptMatch?.status || "",
+          clipIdx: match ? match.clipIdx : -1,
+          cueIdx: match ? match.cueIdx : -1,
+          cue: match ? match.cue : null,
+          isPrimaryCueDom
+        });
+      }
+    }
+  }
+
+  const extras = allCues.filter((r) => !placedCueKeys.has(r.key));
+  if (extras.length > 0) {
+    rows.push({ kind: "scene", text: "未对应剧本的识别台词" });
+    for (const ex of extras) {
+      rows.push({
+        kind: "extra_cue",
+        clipIdx: ex.clipIdx,
+        cueIdx: ex.cueIdx,
+        cue: ex.cue,
+        isPrimaryCueDom: true
+      });
+    }
+  }
+
+  return {
+    rows,
+    matchedCount,
+    totalPairs: pairs.length,
+    hasFlow
+  };
+}
+
 export function createDramaScriptStore({ storage = null, keyPrefix = "drama_cloud_script_v1_" } = {}) {
   const byDrama = new Map();
   let pendingUnassigned = null;
@@ -2077,7 +2230,14 @@ export function createDramaScriptStore({ storage = null, keyPrefix = "drama_clou
           storage.removeItem(getStorageKey(cleanName));
         }
       } catch {
-        // Ignore quota errors; kept safely in memory for this drama
+        // Quota fallback: retry saving without flow metadata so script pairs stay persisted
+        if (parsedScript) {
+          try {
+            storage.setItem(getStorageKey(cleanName), JSON.stringify(stripFlowFromScript(parsedScript)));
+          } catch {
+            // Keep safely in memory for this drama
+          }
+        }
       }
     }
   }

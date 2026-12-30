@@ -1,13 +1,14 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=51";
-import { pickNextTranslationTask } from "./translation-queue.js?v=51";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=52";
+import { pickNextTranslationTask } from "./translation-queue.js?v=52";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
   parseBilingualScriptText,
   extractEpisodeNumber,
   detectScriptEpisodeByCues,
-  createDramaScriptStore
-} from "./script-matcher.js?v=51";
+  createDramaScriptStore,
+  buildScriptTimelineViewModel
+} from "./script-matcher.js?v=52";
 import {
   translateLines,
   getLastTranslateStats,
@@ -19,9 +20,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=51";
-import { createTetrisModalController } from "./tetris-game.js?v=51";
-import { createDeliveryShotController } from "./delivery-shot.js?v=51";
+} from "./translator.js?v=52";
+import { createTetrisModalController } from "./tetris-game.js?v=52";
+import { createDeliveryShotController } from "./delivery-shot.js?v=52";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
@@ -34,8 +35,8 @@ import {
   loadClipSubtitleCache,
   deleteClipSubtitleCache,
   selectReusableClipCache
-} from "./review-snapshot.js?v=51";
-import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=51";
+} from "./review-snapshot.js?v=52";
+import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=52";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -45,7 +46,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=51";
+} from "./folder-parser.js?v=52";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -61,7 +62,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=51";
+} from "./jianying-browser-exporter.js?v=52";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -69,7 +70,8 @@ const HISTORY_KEY = "drama_cloud_history_v1";
 const SCRIPT_KEY_PREFIX = "drama_cloud_script_v1_";
 const SCRIPT_OVERRIDES_KEY = "drama_cloud_script_ep_map_v1";
 const JY_ROOT_PATH_KEY = "drama_cloud_jy_root_path_v1";
-const THEMES = ["ocean", "matcha", "peach", "cocoa", "sakura", "lavender", "nordic", "cyber", "cinema", "forest"];
+const NEUMORPHIC_THEMES = ["nordic-slate", "obsidian-gold", "racing-pine", "smoked-bronze"];
+const THEMES = [...NEUMORPHIC_THEMES, "ocean", "matcha", "peach", "cocoa", "sakura", "lavender", "nordic", "cyber", "cinema", "forest"];
 
 const ISSUE_TAGS = [
   "翻译有误",
@@ -142,10 +144,20 @@ const el = {
   btnRetranslateClip: $("btnRetranslateClip"),
   btnRetranslate: $("btnRetranslate"),
   btnToggleSidebar: $("btnToggleSidebar"),
+  btnEnginePopover: $("btnEnginePopover"),
+  enginePopover: $("enginePopover"),
+  mainWorkspace: $("mainWorkspace"),
+  leftDeckSlot: $("leftDeckSlot"),
+  leftExportSlot: $("leftExportSlot"),
+  stageDeck: $("stageDeck"),
+  subControlsBar: $("subControlsBar"),
+  deckTuningPanel: $("deckTuningPanel"),
+  deckActionsBlock: $("deckActionsBlock"),
 
   subRail: $("subRail"),
   subRailTitle: $("subRailTitle"),
   chkSubAutoScroll: $("chkSubAutoScroll"),
+  btnSubRailScriptMode: $("btnSubRailScriptMode"),
   btnSubRailScope: $("btnSubRailScope"),
   subRailList: $("subRailList"),
 
@@ -383,8 +395,9 @@ const state = {
   jyImportedEps: {},
   epFilter: "all",
 
-  theme: "ocean",
+  theme: "nordic-slate",
   layoutMode: "vertical", // "vertical" | "horizontal"
+  subRailScriptFollow: true,
   reviewMode: "note", // "note" | "redo"
   notes: [],
   redos: [],
@@ -553,7 +566,14 @@ function loadPrefs() {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return;
     const p = JSON.parse(raw);
-    if (THEMES.includes(p.theme)) state.theme = p.theme;
+    if (p.uiV52ThemeMigrated === true && THEMES.includes(p.theme)) {
+      state.theme = p.theme;
+    } else {
+      state.theme = "nordic-slate";
+    }
+    if (typeof p.subRailScriptFollow === "boolean") {
+      state.subRailScriptFollow = p.subRailScriptFollow;
+    }
     if (p.layoutMode === "horizontal" || p.layoutMode === "vertical") {
       state.layoutMode = p.layoutMode;
     }
@@ -607,6 +627,8 @@ function savePrefs() {
       PREFS_KEY,
       JSON.stringify({
         theme: state.theme,
+        uiV52ThemeMigrated: true,
+        subRailScriptFollow: state.subRailScriptFollow !== false,
         layoutMode: state.layoutMode,
         reviewMode: state.reviewMode,
         lang: el.selLang.value,
@@ -799,9 +821,10 @@ function renderEmptyHistoryBox(items = getSortedHistoryList()) {
 }
 
 function applyTheme(themeName, persist = true) {
-  const t = THEMES.includes(themeName) ? themeName : "ocean";
+  const t = THEMES.includes(themeName) ? themeName : "nordic-slate";
   state.theme = t;
   document.documentElement.setAttribute("data-theme", t);
+  document.body.classList.toggle("theme-neumorphism", NEUMORPHIC_THEMES.includes(t));
   if (el.selTheme) el.selTheme.value = t;
   if (persist) savePrefs();
 }
@@ -810,15 +833,41 @@ function applyLayoutMode(mode, persist = true) {
   state.layoutMode = mode === "horizontal" ? "horizontal" : "vertical";
   const isVertical = state.layoutMode === "vertical";
   document.body.classList.toggle("layout-vertical", isVertical);
-  if (el.sideSectionNotes) {
-    if (isVertical && el.deckReviewSlot && el.sideSectionNotes.parentElement !== el.deckReviewSlot) {
-      el.deckReviewSlot.appendChild(el.sideSectionNotes);
-    } else if (!isVertical && el.sidebar && el.sideSectionNotes.parentElement !== el.sidebar) {
+
+  if (isVertical) {
+    if (el.leftDeckSlot && el.clipStripBar && el.clipStripBar.parentElement !== el.leftDeckSlot) {
+      el.leftDeckSlot.appendChild(el.clipStripBar);
+    }
+    if (el.leftDeckSlot && el.deckTuningPanel && el.deckTuningPanel.parentElement !== el.leftDeckSlot) {
+      el.leftDeckSlot.appendChild(el.deckTuningPanel);
+    }
+    if (el.leftExportSlot && el.deckActionsBlock && el.deckActionsBlock.parentElement !== el.leftExportSlot) {
+      el.leftExportSlot.appendChild(el.deckActionsBlock);
+    }
+    if (el.sidebar && el.sideSectionNotes && el.sideSectionNotes.parentElement !== el.sidebar) {
+      el.sidebar.appendChild(el.sideSectionNotes);
+    }
+  } else {
+    if (el.stageDeck && el.clipStripBar && el.clipStripBar.parentElement !== el.stageDeck) {
+      el.stageDeck.insertBefore(el.clipStripBar, el.subControlsBar || null);
+    }
+    if (el.subControlsBar && el.deckTuningPanel && el.deckTuningPanel.parentElement !== el.subControlsBar) {
+      el.subControlsBar.insertBefore(el.deckTuningPanel, el.subControlsBar.firstChild);
+    }
+    if (el.subControlsBar && el.deckActionsBlock && el.deckActionsBlock.parentElement !== el.subControlsBar) {
+      el.subControlsBar.appendChild(el.deckActionsBlock);
+    }
+    if (el.sidebar && el.sideSectionNotes && el.sideSectionNotes.parentElement !== el.sidebar) {
       el.sidebar.appendChild(el.sideSectionNotes);
     }
   }
+
+  if (el.mainWorkspace) {
+    el.mainWorkspace.classList.toggle("hide-left", Boolean(el.subRail?.classList.contains("hidden")));
+    el.mainWorkspace.classList.toggle("hide-right", Boolean(el.sidebar?.classList.contains("hidden")));
+  }
   if (el.btnToggleLayout) {
-    el.btnToggleLayout.textContent = isVertical ? "📱 竖屏大窗" : "🖥️ 横屏模式";
+    el.btnToggleLayout.textContent = isVertical ? "竖屏居中" : "横屏模式";
     el.btnToggleLayout.classList.toggle("btn-active", isVertical);
   }
   renderClipStrip();
@@ -917,7 +966,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=51", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=52", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1768,6 +1817,7 @@ function saveScriptForDrama(parsedScript, dramaName = state.rootName) {
   if (String(dramaName || "").trim() === String(state.rootName || "").trim()) {
     state.bilingualScript = parsedScript;
     updateScriptButtonUi();
+    renderSubRail();
   }
 }
 
@@ -1823,6 +1873,7 @@ function clearScriptForCurrentDrama() {
     }
   }
   if (clearedAnyOverride) saveScriptEpOverrides();
+  renderSubRail();
   updateScriptButtonUi();
 }
 
@@ -2938,14 +2989,21 @@ function updateSubtitleOverlay() {
 
 function renderSubRail() {
   const ep = getActiveEpisode();
+  const epObj = ep ? getScriptEpisodeObj(ep) : null;
+  const hasScriptPairs = Boolean(epObj && Array.isArray(epObj.pairs) && epObj.pairs.length > 0);
+  if (el.btnSubRailScriptMode) {
+    el.btnSubRailScriptMode.classList.toggle("btn-active", state.subRailScriptFollow !== false);
+    el.btnSubRailScriptMode.textContent = state.subRailScriptFollow !== false ? "📖 剧本伴随" : "仅看字幕";
+  }
+
   if (!ep || ep.clips.length === 0) {
     el.subRailTitle.textContent = "字幕时间轴 (0)";
-    el.subRailList.innerHTML = `<div class="sub-rail-empty">载入视频后，这里会按顺序显示整集台词。<br />播放时自动跟随跳转，点击任意台词即可定位到对应视频画面。</div>`;
+    el.subRailList.innerHTML = `<div class="sub-rail-empty">载入视频后，这里会按顺序显示整集台词（导入双语剧本后自动伴随完整剧情滚动，仅当前台词柔光高亮）。<br />播放时自动跟随跳转，点击任意台词即可定位到对应视频画面。</div>`;
     return;
   }
 
   const scopeClipOnly = state.subRailScope === "clip";
-  let totalCount = 0;
+  const useScriptFlow = Boolean(state.subRailScriptFollow !== false && hasScriptPairs && !scopeClipOnly);
   const frag = document.createDocumentFragment();
 
   const activeClip = getActiveClip();
@@ -2957,6 +3015,126 @@ function renderSubRail() {
       : `<b>⚡ 正在提取音轨并识别翻译</b><br />当前片段：${escapeHtml(activeClip.name)}`;
     frag.appendChild(statusCard);
   }
+
+  if (useScriptFlow) {
+    const vm = buildScriptTimelineViewModel(epObj, ep.clips);
+    const legend = document.createElement("div");
+    legend.className = "sc-legend";
+    legend.innerHTML = `
+      <span class="sc-legend-item"><i class="sc-sw"></i>场景/动作不发亮</span>
+      <span class="sc-legend-item"><i class="sc-sw is-match"></i>已对齐台词</span>
+      <span class="sc-legend-item"><i class="sc-sw is-lit"></i>当前念出柔光</span>
+    `;
+    frag.appendChild(legend);
+
+    if (ep.clips.length > 1 || ep.clips.some((c) => c.status === "working" || c.status === "error")) {
+      const miniRow = document.createElement("div");
+      miniRow.className = "sc-clip-mini-row";
+      ep.clips.forEach((clip, clipIdx) => {
+        const chip = document.createElement("span");
+        chip.className = "sc-clip-mini";
+        const stTxt = clip.status === "done" ? "✓" : clip.status === "working" ? "识别中" : clip.status === "error" ? "异常" : "待识别";
+        chip.innerHTML = `<span>${clipIdx + 1}. ${escapeHtml(clip.name)} · ${stTxt}</span><button type="button" class="sub-rail-retry" style="padding:1px 5px;"${clip.status === "working" ? " disabled" : ""}>↻</button>`;
+        chip.querySelector("button").addEventListener("click", (e) => {
+          e.stopPropagation();
+          retranslateSingleClip(ep, clip);
+        });
+        miniRow.appendChild(chip);
+      });
+      frag.appendChild(miniRow);
+    }
+
+    for (const row of vm.rows) {
+      if (row.kind === "scene") {
+        const scEl = document.createElement("div");
+        scEl.className = "sc-scene";
+        scEl.textContent = row.text;
+        frag.appendChild(scEl);
+        continue;
+      }
+      if (row.kind === "action") {
+        const acEl = document.createElement("div");
+        acEl.className = "sc-action";
+        acEl.textContent = row.text;
+        frag.appendChild(acEl);
+        continue;
+      }
+      if (row.kind === "dialogue") {
+        const item = document.createElement("div");
+        item.className = `sub-rail-item sc-cue ${row.matched ? "is-matched" : "is-unspoken"}`;
+        if (row.matched && row.isPrimaryCueDom) {
+          item.id = `sri_${row.clipIdx}_${row.cueIdx}`;
+        }
+        const cue = row.cue;
+        const eff = cue ? getEffectiveCueRange(cue) : null;
+        const segTime = eff ? formatMs(eff.startMs) : "未匹配";
+        const spkHtml = row.speaker ? `<span class="sc-spk">${escapeHtml(row.speaker)}</span>` : "";
+        const pillHtml = row.matched
+          ? `<span class="sub-script-tag is-matched">${row.matchStatus === "partial" ? "≈ 局部" : "已对齐"}</span>`
+          : `<span class="sub-script-tag" style="opacity:.6;">剧本原句</span>`;
+        item.innerHTML = `
+          <div class="sub-rail-meta">
+            <span style="display:inline-flex; align-items:center; gap:6px;">
+              <span>${row.matched ? `▶ ${segTime}` : "· 剧本"}</span>
+              ${spkHtml}
+            </span>
+            ${pillHtml}
+          </div>
+          <div class="sub-rail-zh">${escapeHtml(row.zh || row.orig || "")}</div>
+          ${row.orig ? `<div class="sub-rail-orig">${escapeHtml(row.orig)}</div>` : ""}
+        `;
+        if (row.matched && eff) {
+          const clipIdx = row.clipIdx;
+          item.onclick = () => {
+            const seekSec = Math.max(0, (eff.startMs || 0) / 1000);
+            if (clipIdx === state.activeClipIndex) {
+              el.player.currentTime = seekSec;
+              el.player.play().catch(() => {});
+            } else {
+              playClipAtIndex(clipIdx, seekSec);
+            }
+          };
+        }
+        frag.appendChild(item);
+        continue;
+      }
+      if (row.kind === "extra_cue") {
+        const { clipIdx, cueIdx, cue } = row;
+        const item = document.createElement("div");
+        item.className = "sub-rail-item sc-cue";
+        item.id = `sri_${clipIdx}_${cueIdx}`;
+        const eff = getEffectiveCueRange(cue);
+        const trTxt = cue.tr || cue.orig || "";
+        item.innerHTML = `
+          <div class="sub-rail-meta">
+            <span>▶ ${formatMs(eff.startMs)}</span>
+            <span class="sub-script-tag is-deviated">识别补充</span>
+          </div>
+          <div class="sub-rail-zh">${escapeHtml(trTxt)}</div>
+          ${cue.orig && cue.orig !== trTxt ? `<div class="sub-rail-orig">${escapeHtml(cue.orig)}</div>` : ""}
+        `;
+        item.onclick = () => {
+          const seekSec = Math.max(0, (eff.startMs || 0) / 1000);
+          if (clipIdx === state.activeClipIndex) {
+            el.player.currentTime = seekSec;
+            el.player.play().catch(() => {});
+          } else {
+            playClipAtIndex(clipIdx, seekSec);
+          }
+        };
+        frag.appendChild(item);
+      }
+    }
+
+    el.subRailTitle.textContent = `剧本时间轴 (${vm.matchedCount}/${vm.totalPairs})`;
+    el.subRailList.innerHTML = "";
+    el.subRailList.appendChild(frag);
+    state.lastActiveRailKey = "";
+    syncSubRailActiveHighlight(Math.floor((el.player.currentTime || 0) * 1000));
+    return;
+  }
+
+  let totalCount = 0;
 
   ep.clips.forEach((clip, clipIdx) => {
     if (scopeClipOnly && clipIdx !== state.activeClipIndex) return;
@@ -3379,7 +3557,7 @@ function renderEpisodeFolders() {
   });
 
   if (filtered.length === 0) {
-    el.epList.innerHTML = `<div style="color:var(--muted); padding:20px 8px; text-align:center;">暂无分集（点击左上角「打开总文件夹」或直接拖入视频文件夹）</div>`;
+    el.epList.innerHTML = `<div style="color:var(--muted); padding:20px 8px; text-align:center;">暂无分集（点击左上角「+ 导入剧集」或直接拖入视频文件夹）</div>`;
     return;
   }
 
@@ -5477,6 +5655,7 @@ function bindEvents() {
       const val = el.selScriptEpOverride.value;
       setScriptEpOverride(ep, val || "");
       renderScriptModal();
+      renderSubRail();
       const chosen = val ? sc.episodes?.[val] : getScriptEpisodeObj(ep);
       if (chosen) {
         const hasDoneCues = ep.clips.some((c) => c.status === "done" && Array.isArray(c.cues) && c.cues.length > 0);
@@ -5506,6 +5685,7 @@ function bindEvents() {
       }
       saveScriptEpOverrides();
       renderScriptModal();
+      renderSubRail();
       const ep = getActiveEpisode();
       const hasDoneCues =
         ep && ep.clips.some((c) => c.status === "done" && Array.isArray(c.cues) && c.cues.length > 0);
@@ -5553,9 +5733,43 @@ function bindEvents() {
     queueEpisodeRetranslate(ep, { retranslateOnly: false, forceReset: true, setAnchor: true });
   });
 
+  if (el.btnEnginePopover && el.enginePopover) {
+    el.btnEnginePopover.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !el.enginePopover.classList.contains("open");
+      el.enginePopover.classList.toggle("open", willOpen);
+      el.btnEnginePopover.setAttribute("aria-expanded", String(willOpen));
+    });
+    document.addEventListener("click", (e) => {
+      if (
+        el.enginePopover.classList.contains("open") &&
+        !el.enginePopover.contains(e.target) &&
+        e.target !== el.btnEnginePopover
+      ) {
+        el.enginePopover.classList.remove("open");
+        el.btnEnginePopover.setAttribute("aria-expanded", "false");
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && el.enginePopover.classList.contains("open")) {
+        el.enginePopover.classList.remove("open");
+        el.btnEnginePopover.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
+  if (el.btnSubRailScriptMode) {
+    el.btnSubRailScriptMode.addEventListener("click", () => {
+      state.subRailScriptFollow = state.subRailScriptFollow === false;
+      savePrefs();
+      renderSubRail();
+    });
+  }
+
   el.btnToggleSubRail.addEventListener("click", () => {
-    el.subRail.classList.toggle("hidden");
-    el.btnToggleSubRail.textContent = el.subRail.classList.contains("hidden") ? "显示字幕栏" : "隐藏字幕栏";
+    const hidden = el.subRail.classList.toggle("hidden");
+    el.btnToggleSubRail.textContent = hidden ? "显示字幕栏" : "隐藏字幕栏";
+    if (el.mainWorkspace) el.mainWorkspace.classList.toggle("hide-left", hidden);
   });
 
   el.btnSubRailScope.addEventListener("click", () => {
@@ -5566,8 +5780,9 @@ function bindEvents() {
   });
 
   el.btnToggleSidebar.addEventListener("click", () => {
-    el.sidebar.classList.toggle("hidden");
-    el.btnToggleSidebar.textContent = el.sidebar.classList.contains("hidden") ? "显示侧边栏" : "隐藏侧边栏";
+    const hidden = el.sidebar.classList.toggle("hidden");
+    el.btnToggleSidebar.textContent = hidden ? "显示侧边栏" : "隐藏侧边栏";
+    if (el.mainWorkspace) el.mainWorkspace.classList.toggle("hide-right", hidden);
   });
 
   document.querySelectorAll(".speed-btn").forEach((btn) => {
