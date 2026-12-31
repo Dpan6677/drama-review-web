@@ -1,5 +1,5 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=53";
-import { pickNextTranslationTask } from "./translation-queue.js?v=53";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=54";
+import { pickNextTranslationTask, enqueuePriorityEpisodes } from "./translation-queue.js?v=54";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -8,7 +8,7 @@ import {
   detectScriptEpisodeByCues,
   createDramaScriptStore,
   buildScriptTimelineViewModel
-} from "./script-matcher.js?v=53";
+} from "./script-matcher.js?v=54";
 import {
   translateLines,
   getLastTranslateStats,
@@ -20,9 +20,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=53";
-import { createTetrisModalController } from "./tetris-game.js?v=53";
-import { createDeliveryShotController } from "./delivery-shot.js?v=53";
+} from "./translator.js?v=54";
+import { createTetrisModalController } from "./tetris-game.js?v=54";
+import { createDeliveryShotController } from "./delivery-shot.js?v=54";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
@@ -35,8 +35,8 @@ import {
   loadClipSubtitleCache,
   deleteClipSubtitleCache,
   selectReusableClipCache
-} from "./review-snapshot.js?v=53";
-import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=53";
+} from "./review-snapshot.js?v=54";
+import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=54";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -46,7 +46,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=53";
+} from "./folder-parser.js?v=54";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -62,7 +62,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=53";
+} from "./jianying-browser-exporter.js?v=54";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -143,6 +143,21 @@ const el = {
   btnToggleSubRail: $("btnToggleSubRail"),
   btnRetranslateClip: $("btnRetranslateClip"),
   btnRetranslate: $("btnRetranslate"),
+  btnBatchRetranslate: $("btnBatchRetranslate"),
+  batchRetranslateModal: $("batchRetranslateModal"),
+  btnBrSelAll: $("btnBrSelAll"),
+  btnBrSelTranslated: $("btnBrSelTranslated"),
+  btnBrSelNeedsFix: $("btnBrSelNeedsFix"),
+  btnBrSelIncomplete: $("btnBrSelIncomplete"),
+  btnBrSelNone: $("btnBrSelNone"),
+  brSelectedCount: $("brSelectedCount"),
+  inpBrRangeStart: $("inpBrRangeStart"),
+  inpBrRangeEnd: $("inpBrRangeEnd"),
+  btnBrSelectRange: $("btnBrSelectRange"),
+  brEpChecklist: $("brEpChecklist"),
+  chkBrRetranslateOnly: $("chkBrRetranslateOnly"),
+  btnCloseBrModal: $("btnCloseBrModal"),
+  btnStartBatchRetranslate: $("btnStartBatchRetranslate"),
   btnToggleSidebar: $("btnToggleSidebar"),
   btnEnginePopover: $("btnEnginePopover"),
   enginePopover: $("enginePopover"),
@@ -434,6 +449,8 @@ const state = {
   pipelineWorkingClipId: "",
   pipelineWorkingIsPriority: false,
   priorityQueue: [],
+  brSelectedEpIds: new Set(),
+  brLastClickedIdx: -1,
   worker: null,
   workerSeq: 0,
   workerPending: new Map(),
@@ -966,7 +983,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=53", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=54", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1567,6 +1584,181 @@ function queueEpisodeRetranslate(ep, { retranslateOnly = false, forceReset = tru
     retranslateOnly: Boolean(retranslateOnly)
   });
 
+  ensureTranslationScheduler();
+}
+
+function getBatchRetranslateEpisodeMeta(ep) {
+  const clips = Array.isArray(ep?.clips) ? ep.clips : [];
+  const total = clips.length;
+  const doneCnt = clips.filter((c) => c.status === "done").length;
+  const errCnt = clips.filter((c) => c.status === "error").length;
+  const workingCnt = clips.filter((c) => c.status === "working").length;
+  const allDoneWithCues =
+    total > 0 && clips.every((c) => c.status === "done" && Array.isArray(c.cues) && c.cues.length > 0);
+  return { total, doneCnt, errCnt, workingCnt, allDoneWithCues };
+}
+
+function renderBatchRetranslateList() {
+  if (!el.brEpChecklist) return;
+  const eps = state.episodeFolders || [];
+  const validIds = new Set(eps.map((e) => e.id));
+  for (const id of [...state.brSelectedEpIds]) {
+    if (!validIds.has(id)) state.brSelectedEpIds.delete(id);
+  }
+
+  el.brEpChecklist.innerHTML = "";
+  eps.forEach((ep, idx) => {
+    const meta = getBatchRetranslateEpisodeMeta(ep);
+    const checked = state.brSelectedEpIds.has(ep.id);
+    const row = document.createElement("label");
+    row.className = "jy-ep-item" + (checked ? " is-selected" : "");
+    row.style.cursor = "pointer";
+
+    const stTag =
+      ep.status === "approved"
+        ? '<span class="jy-ep-tag is-ok">已通过</span>'
+        : ep.status === "needsfix"
+          ? '<span class="jy-ep-tag is-warn">需改</span>'
+          : '<span class="jy-ep-tag">未审</span>';
+    const trTag =
+      meta.errCnt > 0
+        ? `<span class="jy-ep-tag is-warn">异常 ${meta.errCnt}</span>`
+        : meta.workingCnt > 0
+          ? `<span class="jy-ep-tag">识别中 ${meta.doneCnt}/${meta.total}</span>`
+          : meta.doneCnt === meta.total && meta.total > 0
+            ? `<span class="jy-ep-tag is-ok">已译 ${meta.doneCnt}/${meta.total}</span>`
+            : `<span class="jy-ep-tag">待译 ${meta.doneCnt}/${meta.total}</span>`;
+    const activeMark = ep.id === state.activeEpisodeId ? " · 当前" : "";
+
+    row.innerHTML = `
+      <input type="checkbox" ${checked ? "checked" : ""} />
+      <span class="jy-ep-name">${escapeHtml(ep.name)}${activeMark}</span>
+      <span class="jy-ep-meta">${meta.total} 段</span>
+      ${trTag}
+      ${stTag}
+    `;
+
+    const cb = row.querySelector("input");
+    cb.addEventListener("click", (e) => {
+      const nextChecked = cb.checked;
+      if (e.shiftKey && state.brLastClickedIdx >= 0 && state.brLastClickedIdx !== idx) {
+        const start = Math.min(state.brLastClickedIdx, idx);
+        const end = Math.max(state.brLastClickedIdx, idx);
+        for (let k = start; k <= end; k++) {
+          const targetEp = eps[k];
+          if (!targetEp) continue;
+          if (nextChecked) state.brSelectedEpIds.add(targetEp.id);
+          else state.brSelectedEpIds.delete(targetEp.id);
+        }
+        state.brLastClickedIdx = idx;
+        renderBatchRetranslateList();
+        return;
+      }
+      if (nextChecked) state.brSelectedEpIds.add(ep.id);
+      else state.brSelectedEpIds.delete(ep.id);
+      state.brLastClickedIdx = idx;
+      row.classList.toggle("is-selected", nextChecked);
+      updateBatchRetranslateCountUi();
+    });
+    el.brEpChecklist.appendChild(row);
+  });
+
+  updateBatchRetranslateCountUi();
+}
+
+function updateBatchRetranslateCountUi() {
+  const count = state.brSelectedEpIds.size;
+  if (el.brSelectedCount) el.brSelectedCount.textContent = `已选 ${count} 集`;
+  if (el.btnStartBatchRetranslate) {
+    el.btnStartBatchRetranslate.disabled = count === 0;
+    el.btnStartBatchRetranslate.textContent = count > 0 ? `⚡ 开始批量重译 (${count} 集)` : "⚡ 开始批量重译";
+  }
+}
+
+function openBatchRetranslateModal() {
+  if (!el.batchRetranslateModal) return;
+  const eps = state.episodeFolders || [];
+  if (eps.length === 0) {
+    showToast("请先载入剧集文件夹后再使用批量重译");
+    return;
+  }
+  state.brSelectedEpIds.clear();
+  state.brLastClickedIdx = -1;
+  if (state.activeEpisodeId && eps.some((e) => e.id === state.activeEpisodeId)) {
+    state.brSelectedEpIds.add(state.activeEpisodeId);
+  }
+  if (el.inpBrRangeStart) {
+    el.inpBrRangeStart.min = "1";
+    el.inpBrRangeStart.max = String(eps.length);
+    el.inpBrRangeStart.value = "1";
+  }
+  if (el.inpBrRangeEnd) {
+    el.inpBrRangeEnd.min = "1";
+    el.inpBrRangeEnd.max = String(eps.length);
+    el.inpBrRangeEnd.value = String(eps.length);
+  }
+  if (el.chkBrRetranslateOnly) el.chkBrRetranslateOnly.checked = false;
+  renderBatchRetranslateList();
+  el.batchRetranslateModal.classList.add("show");
+}
+
+function queueBatchEpisodeRetranslate(selectedEps, { retranslateOnly = false } = {}) {
+  const validEps = (Array.isArray(selectedEps) ? selectedEps : []).filter(
+    (ep) => ep && Array.isArray(ep.clips) && ep.clips.length > 0
+  );
+  if (validEps.length === 0) return;
+
+  const targetLang = el.selTargetLang.value || "zh-CN";
+  state.prioritySeq++;
+  resetChannelHealth();
+
+  const queueEntries = [];
+  let retranslateOnlyCount = 0;
+
+  for (const ep of validEps) {
+    const meta = getBatchRetranslateEpisodeMeta(ep);
+    const epRetranslateOnly = Boolean(retranslateOnly && meta.allDoneWithCues);
+    if (epRetranslateOnly) retranslateOnlyCount++;
+
+    const allLines = ep.clips.flatMap((c) => (c.cues || []).map((cue) => cue.orig));
+    clearCachedLines(allLines, targetLang);
+
+    for (const c of ep.clips) {
+      c._cachedRawCues = null;
+      if (!epRetranslateOnly) {
+        if (c.file) void deleteClipSubtitleCache(buildClipFileFingerprint(c.file));
+        c._bypassDiskCache = true;
+      }
+      if (c.status === "working" || c.promise) {
+        c.needsRequeue = true;
+      } else {
+        if (!epRetranslateOnly) c.cues = [];
+        c.status = "idle";
+        c.error = "";
+        c.lastChannel = "";
+      }
+    }
+
+    queueEntries.push({
+      type: "episode",
+      dramaId: state.activeDramaId,
+      epId: ep.id,
+      retranslateOnly: epRetranslateOnly
+    });
+  }
+
+  state.priorityQueue = enqueuePriorityEpisodes(state.priorityQueue, queueEntries);
+
+  state.lastSubKey = "";
+  updateSubtitleOverlay();
+  renderClipStrip();
+  renderSubRail();
+  renderEpisodeFolders();
+  updateEpisodeProgressLabel(getActiveEpisode());
+
+  const labels = validEps.slice(0, 4).map((e) => e.name).join("、") + (validEps.length > 4 ? ` 等 ${validEps.length} 集` : "");
+  const modeHint = retranslateOnly && retranslateOnlyCount > 0 ? `（其中 ${retranslateOnlyCount} 集跳过识别仅重译）` : "";
+  showToast(`⚡ 已将 ${labels} 加入优先重译队列${modeHint}`, 3800);
   ensureTranslationScheduler();
 }
 
@@ -5739,6 +5931,93 @@ function bindEvents() {
     showToast(`⚡ 优先重译「${ep.name}」（已暂停其他集翻译，完成后自动顺延后续）...`, 3200);
     queueEpisodeRetranslate(ep, { retranslateOnly: false, forceReset: true, setAnchor: true });
   });
+
+  if (el.btnBatchRetranslate) {
+    el.btnBatchRetranslate.addEventListener("click", openBatchRetranslateModal);
+  }
+  if (el.btnCloseBrModal && el.batchRetranslateModal) {
+    el.btnCloseBrModal.addEventListener("click", () => el.batchRetranslateModal.classList.remove("show"));
+  }
+  if (el.batchRetranslateModal) {
+    el.batchRetranslateModal.addEventListener("click", (e) => {
+      if (e.target === el.batchRetranslateModal) el.batchRetranslateModal.classList.remove("show");
+    });
+  }
+  if (el.btnBrSelAll) {
+    el.btnBrSelAll.addEventListener("click", () => {
+      state.brSelectedEpIds = new Set((state.episodeFolders || []).map((ep) => ep.id));
+      renderBatchRetranslateList();
+    });
+  }
+  if (el.btnBrSelTranslated) {
+    el.btnBrSelTranslated.addEventListener("click", () => {
+      state.brSelectedEpIds = new Set(
+        (state.episodeFolders || [])
+          .filter((ep) => {
+            const m = getBatchRetranslateEpisodeMeta(ep);
+            return m.total > 0 && m.doneCnt === m.total;
+          })
+          .map((ep) => ep.id)
+      );
+      renderBatchRetranslateList();
+    });
+  }
+  if (el.btnBrSelNeedsFix) {
+    el.btnBrSelNeedsFix.addEventListener("click", () => {
+      state.brSelectedEpIds = new Set(
+        (state.episodeFolders || []).filter((ep) => ep.status === "needsfix").map((ep) => ep.id)
+      );
+      renderBatchRetranslateList();
+    });
+  }
+  if (el.btnBrSelIncomplete) {
+    el.btnBrSelIncomplete.addEventListener("click", () => {
+      state.brSelectedEpIds = new Set(
+        (state.episodeFolders || [])
+          .filter((ep) => {
+            const m = getBatchRetranslateEpisodeMeta(ep);
+            return m.errCnt > 0 || m.doneCnt < m.total;
+          })
+          .map((ep) => ep.id)
+      );
+      renderBatchRetranslateList();
+    });
+  }
+  if (el.btnBrSelNone) {
+    el.btnBrSelNone.addEventListener("click", () => {
+      state.brSelectedEpIds.clear();
+      renderBatchRetranslateList();
+    });
+  }
+  if (el.btnBrSelectRange) {
+    el.btnBrSelectRange.addEventListener("click", () => {
+      const eps = state.episodeFolders || [];
+      if (eps.length === 0) return;
+      const a = Math.max(1, Math.min(eps.length, parseInt(el.inpBrRangeStart?.value, 10) || 1));
+      const b = Math.max(1, Math.min(eps.length, parseInt(el.inpBrRangeEnd?.value, 10) || eps.length));
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
+      for (let i = 0; i < eps.length; i++) {
+        const epNum = extractEpisodeNumber(eps[i].name);
+        const idx1 = i + 1;
+        const match = epNum !== null ? epNum >= lo && epNum <= hi : idx1 >= lo && idx1 <= hi;
+        if (match) state.brSelectedEpIds.add(eps[i].id);
+      }
+      renderBatchRetranslateList();
+    });
+  }
+  if (el.btnStartBatchRetranslate) {
+    el.btnStartBatchRetranslate.addEventListener("click", () => {
+      const selectedEps = (state.episodeFolders || []).filter((ep) => state.brSelectedEpIds.has(ep.id));
+      if (selectedEps.length === 0) {
+        showToast("请先勾选至少 1 集");
+        return;
+      }
+      const retranslateOnly = Boolean(el.chkBrRetranslateOnly?.checked);
+      if (el.batchRetranslateModal) el.batchRetranslateModal.classList.remove("show");
+      queueBatchEpisodeRetranslate(selectedEps, { retranslateOnly });
+    });
+  }
 
   if (el.btnEnginePopover && el.enginePopover) {
     el.btnEnginePopover.addEventListener("click", (e) => {

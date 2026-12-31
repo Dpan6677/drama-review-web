@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=53" />
+  <link rel="stylesheet" href="./styles.css?v=54" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -140,6 +140,7 @@
         <option value="forest">暗夜森林</option>
       </select>
       <button class="btn btn-sm" id="btnRetranslate">重译本集</button>
+      <button class="btn btn-sm" id="btnBatchRetranslate" title="勾选多集（支持快捷筛选、起止范围与 Shift 连选）批量加入优先重译队列">批量重译</button>
     </div>
 
     <!-- Multi-Drama Switcher Strip -->
@@ -925,8 +926,49 @@
     </div>
   </div>
 
+  <!-- Batch Retranslate Modal -->
+  <div class="modal-backdrop" id="batchRetranslateModal">
+    <div class="modal-card">
+      <h3>🔄 多集批量重新翻译</h3>
+      <div style="font-size:12.5px; color:var(--muted); line-height:1.55;">
+        勾选需要重新翻译的集数，系统将<b>按集数顺序优先重译</b>（会暂停其他后台翻译，所选集数全部完成后再自动恢复原有进度）。支持点击列表项及 <b>Shift 连选</b>。
+      </div>
+
+      <div class="jy-ep-toolbar">
+        <button class="btn btn-xs" type="button" id="btnBrSelAll">全选</button>
+        <button class="btn btn-xs" type="button" id="btnBrSelTranslated">已译集</button>
+        <button class="btn btn-xs" type="button" id="btnBrSelNeedsFix">需改集</button>
+        <button class="btn btn-xs" type="button" id="btnBrSelIncomplete">异常/未译</button>
+        <button class="btn btn-xs" type="button" id="btnBrSelNone">清空</button>
+        <div class="spacer"></div>
+        <span id="brSelectedCount" style="font-size:11.5px; color:var(--accent-text); font-weight:700;">已选 0 集</span>
+      </div>
+
+      <div class="br-range-row">
+        <span>按范围勾选：从第</span>
+        <input type="number" id="inpBrRangeStart" min="1" value="1" />
+        <span>集 到 第</span>
+        <input type="number" id="inpBrRangeEnd" min="1" value="1" />
+        <span>集</span>
+        <button class="btn btn-xs" type="button" id="btnBrSelectRange">选中范围</button>
+      </div>
+
+      <div class="jy-ep-list" id="brEpChecklist"></div>
+
+      <label class="chk" style="margin-top:10px; line-height:1.45;">
+        <input type="checkbox" id="chkBrRetranslateOnly" />
+        仅重译/重配剧本（跳过已完成的语音识别，仅重新翻译或套用剧本；未识别的集仍自动识别）
+      </label>
+
+      <div style="display:flex; justify-content:flex-end; align-items:center; gap:8px; margin-top:14px;">
+        <button class="btn btn-sm" type="button" id="btnCloseBrModal">关闭</button>
+        <button class="btn btn-primary btn-sm" type="button" id="btnStartBatchRetranslate" disabled>⚡ 开始批量重译</button>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=53"></script>
+  <script type="module" src="./js/app.js?v=54"></script>
 </body>
 </html>

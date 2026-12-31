@@ -1851,6 +1851,22 @@ body.theme-neumorphism.layout-vertical .left-deck-slot .clip-pill.active {
   background: var(--accent-soft); border-color: var(--accent-border);
   box-shadow: inset 3px 3px 6px var(--neu-dark-sm), inset -3px -3px 6px var(--neu-light-sm), inset 3px 0 0 var(--accent);
 }
+.br-range-row {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-top: 8px; margin-bottom: 8px;
+  font-size: 12px; color: var(--muted);
+}
+.br-range-row input[type="number"] {
+  width: 62px; padding: 3px 6px; border-radius: 7px;
+  border: 1px solid var(--border); background: var(--input-bg);
+  color: var(--text); font-family: inherit; font-size: 12px; text-align: center;
+  outline: none;
+}
+.br-range-row input[type="number"]:focus { border-color: var(--accent); }
+body.theme-neumorphism .br-range-row input[type="number"] {
+  background: var(--bg); border: 1px solid var(--neu-hairline);
+  box-shadow: inset 2px 2px 5px var(--neu-dark-sm), inset -2px -2px 5px var(--neu-light-sm);
+}
 body.layout-vertical .left-deck-slot .deck-tuning-panel {
   display: flex; flex-direction: column; align-items: stretch; gap: 7px;
   padding: 9px 11px; border-radius: 12px;

@@ -127,3 +127,22 @@ export function pickNextTranslationTask({
 
   return null;
 }
+
+/**
+ * Prepends an ordered batch of priority episode entries to `priorityQueue`,
+ * deduplicating any existing episode entry with the same `dramaId` + `epId`.
+ *
+ * @param {Array<object>} priorityQueue
+ * @param {Array<object>} entries
+ * @returns {Array<object>}
+ */
+export function enqueuePriorityEpisodes(priorityQueue = [], entries = []) {
+  const valid = (Array.isArray(entries) ? entries : []).filter((it) => it && it.epId);
+  if (valid.length === 0) return Array.isArray(priorityQueue) ? [...priorityQueue] : [];
+
+  const keys = new Set(valid.map((it) => `${it.dramaId || ""}::${it.epId}`));
+  const rest = (Array.isArray(priorityQueue) ? priorityQueue : []).filter(
+    (item) => !(item && item.type === "episode" && keys.has(`${item.dramaId || ""}::${item.epId}`))
+  );
+  return [...valid.map((it) => ({ ...it, type: "episode" })), ...rest];
+}
