@@ -1,5 +1,5 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=55";
-import { pickNextTranslationTask, enqueuePriorityEpisodes } from "./translation-queue.js?v=55";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=56";
+import { pickNextTranslationTask, enqueuePriorityEpisodes } from "./translation-queue.js?v=56";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -8,7 +8,7 @@ import {
   detectScriptEpisodeByCues,
   createDramaScriptStore,
   buildScriptTimelineViewModel
-} from "./script-matcher.js?v=55";
+} from "./script-matcher.js?v=56";
 import {
   translateLines,
   getLastTranslateStats,
@@ -20,9 +20,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=55";
-import { createTetrisModalController } from "./tetris-game.js?v=55";
-import { createDeliveryShotController } from "./delivery-shot.js?v=55";
+} from "./translator.js?v=56";
+import { createTetrisModalController } from "./tetris-game.js?v=56";
+import { createDeliveryShotController } from "./delivery-shot.js?v=56";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
@@ -35,8 +35,8 @@ import {
   loadClipSubtitleCache,
   deleteClipSubtitleCache,
   selectReusableClipCache
-} from "./review-snapshot.js?v=55";
-import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=55";
+} from "./review-snapshot.js?v=56";
+import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=56";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -46,7 +46,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=55";
+} from "./folder-parser.js?v=56";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -62,7 +62,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=55";
+} from "./jianying-browser-exporter.js?v=56";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -207,6 +207,7 @@ const el = {
   emptyDesc: $("emptyDesc"),
   btnExportEpisodeSrt: $("btnExportEpisodeSrt"),
   btnExportJianying: $("btnExportJianying"),
+  btnHeaderExportJianying: $("btnHeaderExportJianying"),
   btnQuickMark: $("btnQuickMark"),
   btnQuickRedo: $("btnQuickRedo"),
 
@@ -983,7 +984,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=55", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=56", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -6275,6 +6276,7 @@ function bindEvents() {
 
   el.btnExportEpisodeSrt.addEventListener("click", exportCurrentEpisodeSrt);
   el.btnExportJianying.addEventListener("click", openJianyingModal);
+  el.btnHeaderExportJianying?.addEventListener("click", openJianyingModal);
   el.btnCloseJyModal.addEventListener("click", () => {
     if (state.jyWaitAbort) state.jyWaitAbort.abort();
     el.jianyingModal.classList.remove("show");

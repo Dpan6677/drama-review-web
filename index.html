@@ -6,7 +6,7 @@
   <title>短剧实时翻译 · 云端审片台（GitHub Pages 纯静态版）</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=55" />
+  <link rel="stylesheet" href="./styles.css?v=56" />
 </head>
 <body>
   <input type="file" id="inputRootFolder" webkitdirectory multiple style="display:none" />
@@ -40,6 +40,7 @@
       <button class="btn btn-sm" id="btnScriptCompare" title="导入双语剧本 (.docx / .pdf / .txt) 自动按集对照：人物按剧本念直接采用原版地道中文，念错或漏句自动标黄提醒（纯浏览器本地解析，免费可用）">📖 双语剧本</button>
       <button class="btn btn-sm" id="btnLlmSettings" title="可选配置 AI 大模型上下文短剧精翻（DeepSeek / Gemini / 硅基流动 / 豆包 / OpenAI 等），未配置时默认免费 Google 跨句合译">✨ AI精翻: 关</button>
       <button class="btn btn-sm" id="btnDeliveryShot" title="一键自动截取交付清单：Mountain 第1-20集提示词（20张）+ 剪映时间线第1-20集（20张），自动放入对应文件夹">📸 交付截图</button>
+      <button class="btn btn-green btn-sm" id="btnHeaderExportJianying" title="一剧生成一个剪映草稿，每集独立一条时间线（视频 + 译文字幕自动上轨），后续导入自动追加">🎬 导入剪映</button>
 
       <div class="popover-anchor">
         <button class="btn btn-sm" type="button" id="btnEnginePopover" aria-expanded="false" title="展开识别语言、模型、字幕显示、人声增强、面板显隐等偏好设置">⚙ 引擎与偏好 ▾</button>
@@ -969,6 +970,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script type="module" src="./js/app.js?v=55"></script>
+  <script type="module" src="./js/app.js?v=56"></script>
 </body>
 </html>
