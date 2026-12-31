@@ -1778,6 +1778,20 @@ body.layout-vertical .ep-actions .btn {
   font-size: 10.5px; font-weight: 600; color: var(--muted);
 }
 .sub-rail-item.active .sc-spk { color: var(--accent-text); }
+.sc-take-row {
+  display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+  margin-top: 5px;
+}
+.sc-take-chip {
+  border: 1px solid var(--border); background: var(--card); color: var(--muted);
+  font-size: 10px; font-weight: 600; font-family: Consolas, "Microsoft YaHei UI", monospace;
+  padding: 1px 6px; border-radius: 999px; cursor: pointer; line-height: 1.5;
+  transition: 0.12s ease;
+}
+.sc-take-chip:hover { color: var(--text); border-color: var(--accent-border); }
+.sc-take-chip.is-cur {
+  background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-text);
+}
 
 /* Centered 9:16 Video Symmetrical 3-Zone Workspace (Vertical Mode) */
 .cinema-cradle {

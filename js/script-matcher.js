@@ -2061,14 +2061,15 @@ function stripFlowFromScript(parsedScript) {
  * dialogue pairs, and matched/unmatched recognized video subtitle cues.
  * Ensures zero duplicate DOM IDs (isPrimaryCueDom) and zero hidden extra cues.
  */
-export function buildScriptTimelineViewModel(epObj, clips = []) {
+export function buildScriptTimelineViewModel(epObj, clips = [], options = {}) {
+  const activeClipIndex = Number.isInteger(options?.activeClipIndex) ? options.activeClipIndex : -1;
   const pairs = epObj && Array.isArray(epObj.pairs) ? epObj.pairs : [];
   const pairById = new Map();
   for (const p of pairs) {
     if (p && p.id) pairById.set(p.id, p);
   }
 
-  const cueByScriptId = new Map();
+  const cuesByScriptId = new Map();
   const allCues = [];
   (Array.isArray(clips) ? clips : []).forEach((clip, clipIdx) => {
     const cues = clip && Array.isArray(clip.cues) ? clip.cues : [];
@@ -2085,8 +2086,12 @@ export function buildScriptTimelineViewModel(epObj, clips = []) {
           ? [sm.scriptId]
           : [];
       for (const sid of ids) {
-        if (sid && !cueByScriptId.has(sid)) {
-          cueByScriptId.set(sid, ref);
+        if (!sid) continue;
+        if (!cuesByScriptId.has(sid)) {
+          cuesByScriptId.set(sid, [ref]);
+        } else {
+          const arr = cuesByScriptId.get(sid);
+          if (!arr.some((x) => x.key === ref.key)) arr.push(ref);
         }
       }
     });
@@ -2099,6 +2104,7 @@ export function buildScriptTimelineViewModel(epObj, clips = []) {
 
   const rows = [];
   const placedCueKeys = new Set();
+  const primaryAssignedKeys = new Set();
   const placedPairIds = new Set();
   let matchedCount = 0;
 
@@ -2113,12 +2119,17 @@ export function buildScriptTimelineViewModel(epObj, clips = []) {
         const pair = pairById.get(pid);
         if (!pair || placedPairIds.has(pid)) continue;
         placedPairIds.add(pid);
-        const match = cueByScriptId.get(pid) || null;
+        const matches = cuesByScriptId.get(pid) || [];
+        const primaryMatch =
+          (activeClipIndex >= 0 ? matches.find((m) => m.clipIdx === activeClipIndex) : null) ||
+          matches[0] ||
+          null;
         let isPrimaryCueDom = false;
-        if (match) {
+        if (matches.length > 0) {
           matchedCount++;
-          if (!placedCueKeys.has(match.key)) {
-            placedCueKeys.add(match.key);
+          for (const m of matches) placedCueKeys.add(m.key);
+          if (primaryMatch && !primaryAssignedKeys.has(primaryMatch.key)) {
+            primaryAssignedKeys.add(primaryMatch.key);
             isPrimaryCueDom = true;
           }
         }
@@ -2128,11 +2139,13 @@ export function buildScriptTimelineViewModel(epObj, clips = []) {
           speaker: pair.speaker || "",
           zh: pair.zh || "",
           orig: pair.orig || "",
-          matched: Boolean(match),
-          matchStatus: match?.cue?.scriptMatch?.status || "",
-          clipIdx: match ? match.clipIdx : -1,
-          cueIdx: match ? match.cueIdx : -1,
-          cue: match ? match.cue : null,
+          matched: matches.length > 0,
+          matchStatus: primaryMatch?.cue?.scriptMatch?.status || "",
+          clipIdx: primaryMatch ? primaryMatch.clipIdx : -1,
+          cueIdx: primaryMatch ? primaryMatch.cueIdx : -1,
+          cue: primaryMatch ? primaryMatch.cue : null,
+          matches,
+          cueKeys: matches.map((m) => m.key),
           isPrimaryCueDom
         });
       }

@@ -1,5 +1,5 @@
-import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=54";
-import { pickNextTranslationTask, enqueuePriorityEpisodes } from "./translation-queue.js?v=54";
+import { extractAudio16kMono, encodePcm16Wav } from "./audio-extractor.js?v=55";
+import { pickNextTranslationTask, enqueuePriorityEpisodes } from "./translation-queue.js?v=55";
 import {
   extractTextFromDocxArrayBuffer,
   extractTextFromPdfArrayBuffer,
@@ -8,7 +8,7 @@ import {
   detectScriptEpisodeByCues,
   createDramaScriptStore,
   buildScriptTimelineViewModel
-} from "./script-matcher.js?v=54";
+} from "./script-matcher.js?v=55";
 import {
   translateLines,
   getLastTranslateStats,
@@ -20,9 +20,9 @@ import {
   saveLlmConfig,
   isLlmActive,
   testLlmConnection
-} from "./translator.js?v=54";
-import { createTetrisModalController } from "./tetris-game.js?v=54";
-import { createDeliveryShotController } from "./delivery-shot.js?v=54";
+} from "./translator.js?v=55";
+import { createTetrisModalController } from "./tetris-game.js?v=55";
+import { createDeliveryShotController } from "./delivery-shot.js?v=55";
 import {
   saveSnapshotDataUrl,
   loadSnapshotDataUrl,
@@ -35,8 +35,8 @@ import {
   loadClipSubtitleCache,
   deleteClipSubtitleCache,
   selectReusableClipCache
-} from "./review-snapshot.js?v=54";
-import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=54";
+} from "./review-snapshot.js?v=55";
+import { runDramaHealthScan, buildEpisodeHealthCardModel } from "./drama-health-check.js?v=55";
 import {
   parseDroppedItemsWithScripts,
   parseDirectoryHandleMulti,
@@ -46,7 +46,7 @@ import {
   naturalCompare,
   isScriptFileName,
   pickBestScriptFile
-} from "./folder-parser.js?v=54";
+} from "./folder-parser.js?v=55";
 import {
   isFileSystemAccessSupported,
   saveDraftRootHandle,
@@ -62,7 +62,7 @@ import {
   exportJianyingZipBlob,
   isDraftLockedInHandle,
   waitForDraftUnlock
-} from "./jianying-browser-exporter.js?v=54";
+} from "./jianying-browser-exporter.js?v=55";
 
 const PREFS_KEY = "drama_cloud_prefs_v1";
 const REVIEW_KEY_PREFIX = "drama_cloud_review_v1_";
@@ -983,7 +983,7 @@ function rejectAllWorkerPending(errMsg) {
 function ensureWorker() {
   if (state.worker) return state.worker;
 
-  const worker = new Worker(new URL("./whisper-worker.js?v=54", import.meta.url), { type: "module" });
+  const worker = new Worker(new URL("./whisper-worker.js?v=55", import.meta.url), { type: "module" });
 
   worker.addEventListener("message", (event) => {
     const msg = event.data;
@@ -1410,25 +1410,10 @@ async function processClip(
     }
     const currentScriptEpKey = matchedEpObj ? String(matchedEpObj.epNum) : "";
     clip._scriptEpKey = currentScriptEpKey;
+    // Align every clip independently against the full episode script so reshoot/duplicate-scene clips
+    // (e.g. 第3段 + 第3段补拍) still match the exact script lines instead of being penalized or missed.
     const scriptUsedIds = new Set();
-    let scriptStartHintIdx = -1;
-    if (clipIdx > 0 && scriptPairs.length > 0) {
-      for (let prevIdx = 0; prevIdx < clipIdx; prevIdx++) {
-        const prevClip = ep.clips[prevIdx];
-        if (mixedEpFolder && prevClip?._scriptEpKey !== currentScriptEpKey) continue;
-        const prevCues = prevClip?.cues;
-        if (!Array.isArray(prevCues)) continue;
-        for (const pc of prevCues) {
-          const sm = pc?.scriptMatch;
-          if (!sm || sm.status !== "matched") continue;
-          if (sm.scriptId) scriptUsedIds.add(sm.scriptId);
-          if (Array.isArray(sm.scriptIds)) sm.scriptIds.forEach((id) => scriptUsedIds.add(id));
-          if (Number.isInteger(sm.pairIdx) && sm.pairIdx > scriptStartHintIdx) {
-            scriptStartHintIdx = sm.pairIdx;
-          }
-        }
-      }
-    }
+    const scriptStartHintIdx = -1;
     const translated = await translateLines(
       origLines,
       targetLang,
@@ -3056,8 +3041,11 @@ async function playClipAtIndex(clipIdx, seekSec = 0, { autoPlay = true } = {}) {
   updateSubtitleOverlay();
   renderClipStrip();
   updateRedoTargetHint();
-  if (state.subRailScope === "clip") renderSubRail();
-  else syncSubRailActiveHighlight(Math.floor((seekSec || 0) * 1000));
+  if (state.subRailScope === "clip" || (state.subRailScriptFollow !== false && getScriptEpisodeObj(ep))) {
+    renderSubRail();
+  } else {
+    syncSubRailActiveHighlight(Math.floor((seekSec || 0) * 1000));
+  }
   updateTimelineStrip();
 
   const onMeta = () => {
@@ -3209,7 +3197,7 @@ function renderSubRail() {
   }
 
   if (useScriptFlow) {
-    const vm = buildScriptTimelineViewModel(epObj, ep.clips);
+    const vm = buildScriptTimelineViewModel(epObj, ep.clips, { activeClipIndex: state.activeClipIndex });
     const legend = document.createElement("div");
     legend.className = "sc-legend";
     legend.innerHTML = `
@@ -3257,12 +3245,16 @@ function renderSubRail() {
         if (row.matched && row.isPrimaryCueDom) {
           item.id = `sri_${row.clipIdx}_${row.cueIdx}`;
         }
+        if (row.matched && Array.isArray(row.cueKeys) && row.cueKeys.length > 0) {
+          item.dataset.cueKeys = row.cueKeys.join(" ");
+        }
         const cue = row.cue;
         const eff = cue ? getEffectiveCueRange(cue) : null;
         const segTime = eff ? formatMs(eff.startMs) : "未匹配";
         const spkHtml = row.speaker ? `<span class="sc-spk">${escapeHtml(row.speaker)}</span>` : "";
+        const takeCount = Array.isArray(row.matches) ? row.matches.length : 0;
         const pillHtml = row.matched
-          ? `<span class="sub-script-tag is-matched">${row.matchStatus === "partial" ? "≈ 局部" : "已对齐"}</span>`
+          ? `<span class="sub-script-tag is-matched">${row.matchStatus === "partial" ? "≈ 局部" : "已对齐"}${takeCount > 1 ? ` · ${takeCount}版` : ""}</span>`
           : `<span class="sub-script-tag" style="opacity:.6;">剧本原句</span>`;
         item.innerHTML = `
           <div class="sub-rail-meta">
@@ -3275,6 +3267,30 @@ function renderSubRail() {
           <div class="sub-rail-zh">${escapeHtml(row.zh || row.orig || "")}</div>
           ${row.orig ? `<div class="sub-rail-orig">${escapeHtml(row.orig)}</div>` : ""}
         `;
+        if (takeCount > 1) {
+          const takeRow = document.createElement("div");
+          takeRow.className = "sc-take-row";
+          row.matches.forEach((m) => {
+            const mEff = getEffectiveCueRange(m.cue);
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "sc-take-chip" + (m.clipIdx === state.activeClipIndex ? " is-cur" : "");
+            chip.title = `跳转至第 ${m.clipIdx + 1} 段（${m.clipName || ""}）${formatMs(mEff.startMs)}`;
+            chip.textContent = `段${m.clipIdx + 1} ${formatMs(mEff.startMs)}`;
+            chip.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const seekSec = Math.max(0, (mEff.startMs || 0) / 1000);
+              if (m.clipIdx === state.activeClipIndex) {
+                el.player.currentTime = seekSec;
+                el.player.play().catch(() => {});
+              } else {
+                playClipAtIndex(m.clipIdx, seekSec);
+              }
+            });
+            takeRow.appendChild(chip);
+          });
+          item.appendChild(takeRow);
+        }
         if (row.matched && eff) {
           const clipIdx = row.clipIdx;
           item.onclick = () => {
@@ -3458,7 +3474,10 @@ function syncSubRailActiveHighlight(ms) {
 
   el.subRailList.querySelectorAll(".sub-rail-item.active").forEach((n) => n.classList.remove("active"));
   if (matchIdx >= 0) {
-    const target = document.getElementById(`sri_${state.activeClipIndex}_${matchIdx}`);
+    const cueKey = `${state.activeClipIndex}:${matchIdx}`;
+    const target =
+      document.getElementById(`sri_${state.activeClipIndex}_${matchIdx}`) ||
+      el.subRailList.querySelector(`[data-cue-keys~="${cueKey}"]`);
     if (target) {
       target.classList.add("active");
       if (el.chkSubAutoScroll && el.chkSubAutoScroll.checked) {
